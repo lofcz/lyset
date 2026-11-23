@@ -76,6 +76,10 @@ pub struct Footer {
     pub page_numbers: Option<bool>,
     #[serde(default, rename = "pageNumberFormat")]
     pub page_number_format: Option<String>,
+    /// Hairline rule above the footer line. Default true; false leaves the
+    /// footer (page numbers, free-tier mark) without a border.
+    #[serde(default)]
+    pub rule: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]

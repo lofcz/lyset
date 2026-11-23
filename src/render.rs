@@ -2036,6 +2036,7 @@ fn install_header_footer(doc: &mut Document, ctx: &mut Ctx, ir: &PrintDocument) 
     let left = footer.and_then(|f| f.left.as_deref()).unwrap_or("");
     let page_numbers = footer.and_then(|f| f.page_numbers).unwrap_or(true);
     let format = footer.and_then(|f| f.page_number_format.as_deref()).unwrap_or("{page} / {pages}");
+    let rule = footer.and_then(|f| f.rule).unwrap_or(true);
     let mark = ir.watermark.as_ref().and_then(|w| footer_mark(ctx, w));
     if left.is_empty() && !page_numbers && mark.is_none() {
         return;
@@ -2062,8 +2063,12 @@ fn install_header_footer(doc: &mut Document, ctx: &mut Ctx, ir: &PrintDocument) 
         }
     };
     let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:ftr {NS}><w:p><w:pPr><w:pBdr><w:top w:val=\"single\" w:sz=\"4\" w:space=\"4\" w:color=\"{rule}\"/></w:pBdr><w:tabs>{tabs_xml}</w:tabs><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>{left_xml}{right_xml}</w:p></w:ftr>",
-        rule = t::RULE,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:ftr {NS}><w:p><w:pPr>{border_xml}<w:tabs>{tabs_xml}</w:tabs><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>{left_xml}{right_xml}</w:p></w:ftr>",
+        border_xml = if rule {
+            format!("<w:pBdr><w:top w:val=\"single\" w:sz=\"4\" w:space=\"4\" w:color=\"{}\"/></w:pBdr>", t::RULE)
+        } else {
+            String::new()
+        },
     );
     doc.set_raw_footer_with_images(xml.into_bytes(), &images, HdrFtrType::Default);
 }
@@ -2743,6 +2748,39 @@ mod tests {
         assert!((mark_x + mark_w - right_margin_x).abs() < 1.0, "flush with the right margin: {mark_x} + {mark_w} vs {right_margin_x}");
         let page_number_x = page_number_x.expect("page number field in the footer");
         assert!(page_number_x < mark_x - FOOTER_MARK_GAP_MM * 72.0 / 25.4 * 0.9, "page number sits left of the mark: {page_number_x} vs {mark_x}");
+    }
+
+    fn footer_xml(ir: &PrintDocument) -> String {
+        let (mut doc, report) = render(ir).expect("render");
+        assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
+        let bytes = doc.to_bytes().unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let name = (0..zip.len())
+            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .find(|name| name.starts_with("word/footer"))
+            .expect("a footer part");
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name(&name).unwrap(), &mut xml).unwrap();
+        xml
+    }
+
+    #[test]
+    fn the_footer_rule_is_on_by_default_and_can_be_turned_off() {
+        let mark = format!(r#"{{ "image": {{ "data": "{PIXEL_PNG_B64}", "mime": "image/png", "alt": "Brand" }} }}"#);
+        let mut ir = sample_test();
+        ir.watermark = Some(serde_json::from_str(&mark).unwrap());
+        assert!(footer_xml(&ir).contains("<w:pBdr>"), "default footer keeps its hairline");
+
+        let mut ir = parse(&format!(
+            r#"{{ "version": 1, "locale": "cs", "kind": "worksheet", "title": "Bez čáry",
+                 "footer": {{ "pageNumbers": false, "rule": false }}, "watermark": {mark},
+                 "blocks": [{{ "kind": "paragraph", "content": [{{ "kind": "text", "text": "Text." }}] }}] }}"#
+        ));
+        let xml = footer_xml(&ir);
+        assert!(!xml.contains("w:pBdr"), "no border: {xml}");
+        assert!(xml.contains("<w:drawing>"), "the mark stays: {xml}");
+        ir.footer = None;
+        assert!(footer_xml(&ir).contains("<w:pBdr>"));
     }
 
     #[test]
