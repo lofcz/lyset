@@ -3,6 +3,7 @@
 //! ```text
 //! lyset render <ir.json> --docx <out.docx> [--pdf <out.pdf>] [--png-dir <dir>] [--dpi <n>]
 //! lyset convert <source.docx> --to <pdf|html|md> -o <output>   (reserved, exit 2)
+//! lyset --version                                            ("lyset <semver>", exit 0)
 //! ```
 //!
 //! stdout: one JSON object `{ "pages": n|null, "warnings": [...] }`.
@@ -17,6 +18,11 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    // Hosts read the version to decide which IR fields they may send.
+    if args.get(1).is_some_and(|a| a == "--version" || a == "-V") {
+        println!("lyset {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if args.len() < 2 || args.iter().any(|a| a == "--help" || a == "-h") {
         eprint_usage(&args[0]);
         return ExitCode::from(2);
