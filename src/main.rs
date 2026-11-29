@@ -9,9 +9,7 @@
 //! stdout: one JSON object `{ "pages": n|null, "warnings": [...] }`.
 //! Exit 0 = success, 1 = render failure, 2 = usage / not implemented.
 
-mod ir;
-mod render;
-mod theme;
+use lyset::{ir, render};
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

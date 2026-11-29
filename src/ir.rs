@@ -257,7 +257,9 @@ pub enum RuleTone {
 
 /// Picture bytes come either inline (`data`, base64) or from a file the
 /// caller controls (`path`) — exactly one of the two. Large exports use
-/// `path` so the IR stays small.
+/// `path` so the IR stays small. A page count may send `measure` instead
+/// of either: the picture is laid out at those pixel dimensions from a
+/// stand-in, so no bytes travel.
 ///
 /// `alt` is accepted for schema parity; DOCX pictures carry no alt text yet.
 #[allow(dead_code)]
@@ -277,6 +279,16 @@ pub struct Image {
     pub max_width: Option<f64>,
     #[serde(default, rename = "maxHeightMm")]
     pub max_height_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure: Option<ImageMeasure>,
+}
+
+/// Natural size in pixels of a picture represented only by its dimensions.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageMeasure {
+    pub width: f64,
+    pub height: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

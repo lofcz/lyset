@@ -135,8 +135,8 @@ struct Ctx {
     links: HashMap<String, String>,
     warnings: Vec<String>,
     image_seq: usize,
-    /// Repeated equations need only one native layout preflight per document.
-    math_checks: HashMap<Vec<u8>, Result<(), String>>,
+    /// Shared picture part for `measure` stand-ins.
+    stand_in_rel: Option<String>,
     /// Keep-with-next policy for paragraphs created by the block being
     /// rendered (small tasks stay on one page as a chain).
     keep: Keep,
@@ -173,7 +173,7 @@ impl Ctx {
             links: HashMap::new(),
             warnings: Vec::new(),
             image_seq: 0,
-            math_checks: HashMap::new(),
+            stand_in_rel: None,
             keep: Keep::Off,
         })
     }
@@ -246,7 +246,26 @@ fn image_key(image: &Image) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     image.data.hash(&mut h);
     image.path.hash(&mut h);
+    if let Some(size) = measure_only(image) {
+        size.hash(&mut h);
+    }
     h.finish()
+}
+
+/// A valid 1×1 PNG drawn in place of every `measure` picture.
+const STAND_IN_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+/// Pixel size of a picture sent as `measure` without bytes. Real bytes win.
+fn measure_only(image: &Image) -> Option<(u32, u32)> {
+    let size = image.measure.filter(|_| image.data.is_none() && image.path.is_none())?;
+    let px = |v: f64| if v.is_finite() { v.round().clamp(1.0, 1_000_000.0) as u32 } else { 1 };
+    Some((px(size.width), px(size.height)))
 }
 
 /// Raw picture bytes from `data` (base64) or `path`; the message names the
@@ -333,6 +352,19 @@ fn collect_inline_assets(doc: &mut Document, ctx: &mut Ctx, inlines: &[Inline]) 
 fn embed_image(doc: &mut Document, ctx: &mut Ctx, image: &Image) {
     let key = image_key(image);
     if ctx.images.contains_key(&key) {
+        return;
+    }
+    if let Some((width_px, height_px)) = measure_only(image) {
+        // Layout uses only the size; every stand-in shares one 1×1 part.
+        let rel_id = match &ctx.stand_in_rel {
+            Some(rel_id) => rel_id.clone(),
+            None => {
+                let rel_id = doc.embed_image(STAND_IN_PNG, "measure.png");
+                ctx.stand_in_rel = Some(rel_id.clone());
+                rel_id
+            }
+        };
+        ctx.images.insert(key, EmbeddedImage { rel_id, width_px, height_px });
         return;
     }
     let bytes = match image_bytes(image) {
@@ -669,7 +701,7 @@ fn write_math(ctx: &mut Ctx, p: &mut Paragraph<'_>, tex: &str, mathml: Option<&s
             // The layout preflight rejects missing math glyphs for both PDF
             // and Word. Catch them per formula so one symbol cannot abort
             // an otherwise printable document.
-            match preflight_math(ctx, &om) {
+            match preflight_math(&om) {
                 Err(reason) => reason,
                 Ok(_) => match p.add_equation(om) {
                     Ok(_) => return,
@@ -686,9 +718,19 @@ fn write_math(ctx: &mut Ctx, p: &mut Paragraph<'_>, tex: &str, mathml: Option<&s
     styled_run(p, tex, style);
 }
 
-fn preflight_math(ctx: &mut Ctx, equation: &OfficeMath) -> Result<(), String> {
+/// Equation preflight results by OMML. A result depends only on the
+/// equation, so repeated equations need one native layout preflight, also
+/// across documents: a page counter lays out the same sheet again after each
+/// setting change. Bounded for long-lived counters.
+fn math_checks() -> std::sync::MutexGuard<'static, HashMap<Vec<u8>, Result<(), String>>> {
+    static CHECKS: std::sync::OnceLock<std::sync::Mutex<HashMap<Vec<u8>, Result<(), String>>>> = std::sync::OnceLock::new();
+    CHECKS.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+const MATH_CHECKS_MAX: usize = 4096;
+
+fn preflight_math(equation: &OfficeMath) -> Result<(), String> {
     let xml = equation.to_xml().map_err(|e| format!("inspect equation: {e}"))?;
-    if let Some(result) = ctx.math_checks.get(&xml) { return result.clone(); }
+    if let Some(result) = math_checks().get(&xml) { return result.clone(); }
     let result = (|| {
         // Use the actual layout engine, including its font selection and
         // geometric accents. A cmap-only check would reject drawable vectors
@@ -708,7 +750,9 @@ fn preflight_math(ctx: &mut Ctx, equation: &OfficeMath) -> Result<(), String> {
             .map(|d| d.message.as_str()).collect();
         if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
     })();
-    ctx.math_checks.insert(xml, result.clone());
+    let mut checks = math_checks();
+    if checks.len() >= MATH_CHECKS_MAX { checks.clear(); }
+    checks.insert(xml, result.clone());
     result
 }
 
@@ -2113,6 +2157,16 @@ impl FooterMark {
 /// Decodes and sizes the footer mark; `None` (with a warning) when the image
 /// data is unusable, so a broken logo never blocks the document.
 fn footer_mark(ctx: &mut Ctx, mark: &crate::ir::Watermark) -> Option<FooterMark> {
+    if let Some((width_px, height_px)) = measure_only(&mark.image) {
+        let width_mm = mark.width_mm.unwrap_or(FOOTER_MARK_DEFAULT_WIDTH_MM).clamp(5.0, ctx.content_w / 3.0);
+        return Some(FooterMark {
+            bytes: STAND_IN_PNG.to_vec(),
+            filename: "watermark.png",
+            width_mm,
+            height_mm: width_mm * height_px as f64 / width_px as f64,
+            alt: mark.image.alt.clone().unwrap_or_default(),
+        });
+    }
     let bytes = match image_bytes(&mark.image) {
         Ok(b) => b,
         Err(e) => {

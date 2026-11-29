@@ -69,6 +69,33 @@ artifacts on pushes. The rdocx revision is pinned in both Cargo files.
 
 Highlighted code tokens can set `color` to a six-digit hexadecimal foreground (with an optional `#`) and use `bold`, `italic`, `underline`, or `strike`. These runs retain their formatting through DOCX and PDF export. Producers should supply Shiki light-theme token colours for the light code panel. Plain code remains regular monospace.
 
+## Page counts and WebAssembly
+
+The crate is a library (`src/lib.rs`) plus the CLI. `lyset::count` lays a
+document out with the same engine and bundled fonts as `lyset render`, without
+writing DOCX or PDF, so its page count equals the PDF's. `Counter` keeps the
+last document's layout engine for the next count, and equation preflights are
+cached by equation.
+
+`wasm/` exposes it to browsers as `count_pages(irJson) -> json`
+(`{ pages, approximate, warnings }` or `{ error }`). For counting:
+
+- a picture may be sent as `measure: { width, height }` (natural pixels) instead
+  of `data`/`path`; it is laid out at that size from a shared 1×1 stand-in.
+  The CLI accepts it too.
+- `fontSizePercent` (integer 50–200, else 100), which the CLI rejects, is applied
+  like the host scales the Word file: every `w:sz`/`w:szCs` and exact or atLeast
+  line height in `word/*.xml`, then laid out again.
+- a document with an HTML `presentation` is counted from its native blocks and
+  reported `approximate`, because the host prints its PDF in a browser.
+
+```bash
+tools/build-wasm.sh <dest-dir>   # wasm-pack --target web --release, plus README
+```
+
+`wasm/Cargo.lock` must resolve every crate the CLI uses to the CLI's version
+(the script checks this); refresh it from `Cargo.lock` after dependency changes.
+
 ## Word compatibility
 
 `tools/word-verify/` holds the Word checks: a service that opens files in a

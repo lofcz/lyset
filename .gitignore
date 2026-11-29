@@ -1,4 +1,6 @@
 /target
 /tools/word-verify/target
+/wasm/target
+/wasm/pkg
 __pycache__/
 /tools/word-verify/fixtures/*.docx

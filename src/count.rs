@@ -1,0 +1,285 @@
+//! Page count of a print document without serializing DOCX or PDF.
+//!
+//! Lays the document out exactly as `lyset render` does before writing its
+//! PDF, so the count equals that PDF's page count.
+
+use std::io::{Cursor, Read, Write};
+use std::sync::OnceLock;
+
+use docx_zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
+use rdocx::Document;
+use regex::{Captures, Regex};
+use serde::Serialize;
+
+use crate::ir::PrintDocument;
+use crate::render;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PageCount {
+    pub pages: usize,
+    /// The host prints this document from its HTML `presentation` in a
+    /// browser. The count comes from the native fallback layout instead.
+    pub approximate: bool,
+    pub warnings: Vec<String>,
+}
+
+/// Counts pages and keeps the layout engine of the last document, so a
+/// sequence of counts reuses its loaded fonts and shaping caches.
+#[derive(Default)]
+pub struct Counter {
+    previous: Option<Document>,
+}
+
+impl Counter {
+    pub fn new() -> Counter {
+        Counter::default()
+    }
+
+    pub fn count(&mut self, ir: &PrintDocument) -> Result<PageCount, String> {
+        self.count_with_font_percent(ir, 100)
+    }
+
+    /// Count with the host's `fontSizePercent` applied to the Word file
+    /// (see [`scale_docx_fonts`]); 100 is the document as rendered.
+    pub fn count_with_font_percent(&mut self, ir: &PrintDocument, font_percent: u32) -> Result<PageCount, String> {
+        let (doc, report) = render::render(ir)?;
+        let mut doc = if font_percent == 100 {
+            doc
+        } else {
+            let mut doc = doc;
+            let bytes = doc.to_bytes().map_err(|e| format!("save docx: {e}"))?;
+            let scaled = scale_docx_fonts(&bytes, font_percent as f64 / 100.0)?;
+            Document::from_bytes(&scaled).map_err(|e| format!("reopen scaled docx: {e}"))?
+        };
+        if let Some(previous) = self.previous.as_mut() {
+            // Refused (different embedded fonts) leaves a fresh engine.
+            doc.transfer_reusable_bundled_fallback_layout_from(previous, &[]);
+        }
+        let result = layout_pages(&doc);
+        self.previous = Some(doc);
+        let pages = result?;
+        let mut warnings = report.warnings;
+        warnings.sort();
+        warnings.dedup();
+        Ok(PageCount { pages, approximate: ir.presentation.is_some(), warnings })
+    }
+
+    /// JSON in, JSON out: `{"pages", "approximate", "warnings"}` or `{"error"}`.
+    /// The host field `fontSizePercent` (an integer 50–200, else 100) is
+    /// accepted here and applied like the host applies it to the Word file.
+    pub fn count_json(&mut self, ir_json: &str) -> String {
+        let outcome = serde_json::from_str::<serde_json::Value>(ir_json)
+            .map_err(|e| format!("invalid IR: {e}"))
+            .and_then(|mut value| {
+                let percent = value.as_object_mut()
+                    .and_then(|object| object.remove("fontSizePercent"))
+                    .map_or(100, |v| font_percent(&v));
+                let ir = serde_json::from_value::<PrintDocument>(value).map_err(|e| format!("invalid IR: {e}"))?;
+                self.count_with_font_percent(&ir, percent)
+            });
+        match outcome {
+            Ok(count) => serde_json::to_string(&count).unwrap_or_else(|e| error_json(&e.to_string())),
+            Err(message) => error_json(&message),
+        }
+    }
+}
+
+/// One-off count (a fresh layout engine).
+pub fn count_pages(ir: &PrintDocument) -> Result<PageCount, String> {
+    Counter::new().count(ir)
+}
+
+/// The host's printFontPercent: an integer from 50 to 200, otherwise 100.
+fn font_percent(value: &serde_json::Value) -> u32 {
+    match value.as_f64() {
+        Some(v) if v.fract() == 0.0 && (50.0..=200.0).contains(&v) => v as u32,
+        _ => 100,
+    }
+}
+
+/// The host's scaleDocxFonts (print-font-docx.ts): in every `word/*.xml`
+/// part, each `w:sz` / `w:szCs` value and each exact or atLeast
+/// `w:spacing` line height is multiplied by `factor` and rounded.
+pub fn scale_docx_fonts(bytes: &[u8], factor: f64) -> Result<Vec<u8>, String> {
+    static SIZE: OnceLock<Regex> = OnceLock::new();
+    static SPACING: OnceLock<Regex> = OnceLock::new();
+    static FIXED_RULE: OnceLock<Regex> = OnceLock::new();
+    static LINE: OnceLock<Regex> = OnceLock::new();
+    let size = SIZE.get_or_init(|| Regex::new(r#"(<w:sz(?:Cs)?\b[^>]*\bw:val=["'])(\d+)(["'])"#).unwrap());
+    let spacing = SPACING.get_or_init(|| Regex::new(r#"<w:spacing\b[^>]*>"#).unwrap());
+    let fixed_rule = FIXED_RULE.get_or_init(|| Regex::new(r#"w:lineRule=["'](?:exact|atLeast)["']"#).unwrap());
+    let line = LINE.get_or_init(|| Regex::new(r#"(w:line=["'])(\d+)(["'])"#).unwrap());
+    let scale = |caps: &Captures, min: f64| -> String {
+        let value: f64 = caps[2].parse().unwrap_or(0.0);
+        format!("{}{}{}", &caps[1], (value * factor).round().max(min) as u64, &caps[3])
+    };
+
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("read docx: {e}"))?;
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|e| format!("read docx: {e}"))?;
+        let name = entry.name().map_err(|e| format!("read docx: {e}"))?.into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).map_err(|e| format!("read docx {name}: {e}"))?;
+        if name.starts_with("word/") && name.ends_with(".xml") {
+            if let Ok(xml) = std::str::from_utf8(&data) {
+                let xml = size.replace_all(xml, |caps: &Captures| scale(caps, 1.0));
+                let xml = spacing.replace_all(&xml, |caps: &Captures| {
+                    let tag = &caps[0];
+                    if fixed_rule.is_match(tag) {
+                        line.replace(tag, |caps: &Captures| scale(caps, 0.0)).into_owned()
+                    } else {
+                        tag.to_owned()
+                    }
+                });
+                data = xml.into_owned().into_bytes();
+            }
+        }
+        out.start_file(name.as_str(), options).map_err(|e| format!("write docx {name}: {e}"))?;
+        out.write_all(&data).map_err(|e| format!("write docx {name}: {e}"))?;
+    }
+    Ok(out.finish().map_err(|e| format!("write docx: {e}"))?.into_inner())
+}
+
+fn error_json(message: &str) -> String {
+    serde_json::json!({ "error": message }).to_string()
+}
+
+/// Bundled-font layout with the document's own engine: the deterministic
+/// tier `Document::layout` and PDF export use, including the math check the
+/// CLI applies before writing either format.
+fn layout_pages(doc: &Document) -> Result<usize, String> {
+    let layout = doc.layout_with_fonts_and_bundled_fallback(&[])
+        .map_err(|e| format!("math layout preflight: {e}"))?;
+    let math_errors: Vec<_> = layout.layout.diagnostics.iter()
+        .filter(|d| d.message.contains("OfficeMath"))
+        .map(|d| d.message.as_str()).collect();
+    if !math_errors.is_empty() {
+        return Err(format!("cannot export document with unrenderable math: {}", math_errors.join("; ")));
+    }
+    Ok(layout.layout.pages.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn samples() -> Vec<(String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/word-verify/samples");
+        let mut out: Vec<_> = std::fs::read_dir(dir).unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with(".ir.json"))
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap()))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Pages the PDF export lays out: `Document::layout` of a fresh document.
+    fn export_pages(json: &str) -> usize {
+        let ir: PrintDocument = serde_json::from_str(json).unwrap();
+        let (doc, _) = render::render(&ir).unwrap();
+        doc.layout().unwrap().layout.pages.len()
+    }
+
+    #[test]
+    fn counts_equal_export_layout_with_and_without_engine_reuse() {
+        let samples = samples();
+        assert!(samples.len() >= 5);
+        let mut reused = Counter::new();
+        // Twice through, so every document also follows a different one.
+        for (name, json) in samples.iter().chain(samples.iter().rev()) {
+            let expected = export_pages(json);
+            let ir: PrintDocument = serde_json::from_str(json).unwrap();
+            assert_eq!(count_pages(&ir).unwrap().pages, expected, "{name} fresh");
+            assert_eq!(reused.count(&ir).unwrap().pages, expected, "{name} reused");
+        }
+    }
+
+    #[test]
+    fn json_reports_pages_and_errors() {
+        let mut counter = Counter::new();
+        let ok: serde_json::Value = serde_json::from_str(&counter.count_json(
+            r#"{"version":1,"locale":"cs","kind":"worksheet","title":"T","blocks":[{"kind":"paragraph","content":[{"kind":"text","text":"Ahoj"}]}]}"#,
+        )).unwrap();
+        assert_eq!(ok["pages"], 1);
+        assert_eq!(ok["approximate"], false);
+        assert!(ok["warnings"].as_array().unwrap().is_empty());
+        let bad: serde_json::Value = serde_json::from_str(&counter.count_json("{}")).unwrap();
+        assert!(bad["error"].as_str().unwrap().starts_with("invalid IR"));
+    }
+
+    #[test]
+    fn font_size_percent_is_applied_like_the_host_scales_the_word_file() {
+        let (_, json) = samples().into_iter().find(|(name, _)| name.contains("lesson")).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let plain = export_pages(&json);
+        let mut counter = Counter::new();
+        let mut pages_at = |percent: serde_json::Value| {
+            value["fontSizePercent"] = percent;
+            let out: serde_json::Value = serde_json::from_str(&counter.count_json(&value.to_string())).unwrap();
+            out["pages"].as_u64().unwrap_or_else(|| panic!("{out}")) as usize
+        };
+        assert_eq!(pages_at(serde_json::json!(100)), plain);
+        // Outside the host's range is the default, as in printFontPercent.
+        assert_eq!(pages_at(serde_json::json!(20)), plain);
+        assert_eq!(pages_at(serde_json::json!(130.5)), plain);
+        assert!(pages_at(serde_json::json!(160)) > plain);
+        assert!(pages_at(serde_json::json!(60)) < plain);
+    }
+
+    #[test]
+    fn docx_font_scaling_matches_the_host_rewrite() {
+        let ir: PrintDocument = serde_json::from_str(r#"{"version":1,"locale":"cs","kind":"worksheet","title":"T",
+            "blocks":[{"kind":"paragraph","content":[{"kind":"text","text":"Ahoj"}]}]}"#).unwrap();
+        let (mut doc, _) = render::render(&ir).unwrap();
+        let scaled = scale_docx_fonts(&doc.to_bytes().unwrap(), 1.5).unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(&scaled)).unwrap();
+        let mut xml = String::new();
+        archive.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+        // 10.5 pt body text (21 half-points) becomes 31.5 → 32, as Math.round does.
+        assert!(xml.contains(r#"<w:sz w:val="32"/>"#), "{xml}");
+        assert!(!xml.contains(r#"<w:sz w:val="21"/>"#));
+    }
+
+    #[test]
+    fn html_presentation_counts_the_native_fallback_as_approximate() {
+        let ir: PrintDocument = serde_json::from_str(r#"{"version":1,"locale":"cs","kind":"worksheet","title":"T",
+            "presentation":{"kind":"html","html":"<!DOCTYPE html><p>x</p>"},
+            "blocks":[{"kind":"paragraph","content":[{"kind":"text","text":"Ahoj"}]}]}"#).unwrap();
+        let count = count_pages(&ir).unwrap();
+        assert_eq!((count.pages, count.approximate), (1, true));
+    }
+
+    #[test]
+    fn measure_pictures_lay_out_like_real_ones_of_that_size() {
+        // A real 1600×1200 PNG header and a measure-only picture of that size.
+        let mut png = Vec::new();
+        png.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+        png.extend_from_slice(&1600u32.to_be_bytes());
+        png.extend_from_slice(&1200u32.to_be_bytes());
+        png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        use base64::Engine;
+        let data = base64::engine::general_purpose::STANDARD.encode(&png);
+        let doc = |image: serde_json::Value| -> PrintDocument {
+            let blocks: Vec<_> = (0..7).map(|i| serde_json::json!([
+                {"kind":"paragraph","content":[{"kind":"text","text":format!("Obrázek {i}")}]},
+                {"kind":"image","image":image.clone()}
+            ])).flat_map(|pair| pair.as_array().unwrap().clone()).collect();
+            serde_json::from_value(serde_json::json!({"version":1,"locale":"cs","kind":"worksheet","title":"T","blocks":blocks})).unwrap()
+        };
+        let real = doc(serde_json::json!({"data": data, "mime": "image/png"}));
+        let measured = doc(serde_json::json!({"measure": {"width": 1600, "height": 1200}, "mime": "image/png"}));
+        let real_count = count_pages(&real).unwrap();
+        let measured_count = count_pages(&measured).unwrap();
+        assert!(real_count.pages > 1);
+        assert_eq!(measured_count.pages, real_count.pages);
+        assert!(measured_count.warnings.is_empty(), "{:?}", measured_count.warnings);
+        // The stand-in is one decodable picture part, so it draws without diagnostics.
+        let (doc, _) = render::render(&measured).unwrap();
+        let layout = doc.layout().unwrap();
+        assert!(layout.layout.diagnostics.iter().all(|d| !d.message.contains("picture")), "{:?}",
+            layout.layout.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>());
+    }
+}
