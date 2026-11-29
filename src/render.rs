@@ -504,8 +504,15 @@ impl RunStyle {
     }
 }
 
+#[cfg(not(feature = "lean-fonts"))]
 const EMOJI_FONT: &[u8] = include_bytes!("../fonts/NotoEmoji-Regular.ttf");
+#[cfg(not(feature = "lean-fonts"))]
 const SYMBOL_FONT: &[u8] = include_bytes!("../fonts/NotoSansSymbols2-subset.ttf");
+// The page counter's layout-only copies (same metrics and character maps).
+#[cfg(feature = "lean-fonts")]
+const EMOJI_FONT: &[u8] = include_bytes!("../wasm/fonts/NotoEmoji-Regular.ttf");
+#[cfg(feature = "lean-fonts")]
+const SYMBOL_FONT: &[u8] = include_bytes!("../wasm/fonts/NotoSansSymbols2-subset.ttf");
 
 fn symbol_face() -> &'static ttf_parser::Face<'static> {
     static FACE: std::sync::OnceLock<ttf_parser::Face<'static>> = std::sync::OnceLock::new();

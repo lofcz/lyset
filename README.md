@@ -89,12 +89,30 @@ cached by equation.
 - a document with an HTML `presentation` is counted from its native blocks and
   reported `approximate`, because the host prints its PDF in a browser.
 
+The WebAssembly build is lean (feature `lean-fonts`):
+
+- fonts are layout-only copies of rdocx's bundled fonts and lyset's emoji and
+  symbol fonts (`wasm/fonts`, 2.7 MB instead of 10.5 MB): every glyph is a
+  two-point contour over its original bounding box, so metrics, character
+  maps, OpenType layout and the glyph bounds math layout reads are unchanged.
+  Liberation Serif is left out; Liberation Sans, earlier in the coverage
+  fallback order, draws everything it draws except a few private-use
+  characters (`src/lean_coverage.rs`).
+- oxml-layout comes from rdocx branch `wasm-lean` (`../rdocx-wasm`, see the
+  `[patch]` in `wasm/Cargo.toml`) with `runtime-bundled-fonts` (the counter
+  registers `wasm/fonts`) and `uax14-only-line-breaks` (no ICU word models;
+  they only split runs of Thai, Lao, Khmer or Myanmar letters).
+- text with those private-use characters or complex-script letters is counted
+  with `approximate: true`.
+
 ```bash
+tools/layout-fonts.py <oxml-layout>/fonts <oxml-layout>/src/bundled_fonts.rs  # needs fontTools
 tools/build-wasm.sh <dest-dir>   # wasm-pack --target web --release, plus README
 ```
 
-`wasm/Cargo.lock` must resolve every crate the CLI uses to the CLI's version
-(the script checks this); refresh it from `Cargo.lock` after dependency changes.
+Rerun `tools/layout-fonts.py` whenever the rdocx pin changes. `wasm/Cargo.lock`
+must resolve every crate the CLI uses to the CLI's version (the script checks
+this); refresh it from `Cargo.lock` after dependency changes.
 
 ## Word compatibility
 

@@ -29,6 +29,13 @@ unicode-segmentation = "1.12"
 # both are already in rdocx's dependency graph at these versions.
 regex = "1.13"
 docx_zip = { package = "zip", version = "9.0.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+unicode-linebreak = { version = "0.1", optional = true }
+
+[features]
+# WebAssembly page counter only: layout-only emoji and symbol fonts from
+# wasm/fonts, and counts of text a left-out bundled font could affect are
+# reported approximate (src/lean_coverage.rs, tools/layout-fonts.py).
+lean-fonts = ["dep:unicode-linebreak"]
 
 [dev-dependencies]
 # Page-frame inspection in render tests.

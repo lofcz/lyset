@@ -548,6 +548,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ttf-parser",
+ "unicode-linebreak",
  "unicode-segmentation",
  "zip 8.6.0",
  "zip 9.0.4",

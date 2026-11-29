@@ -6,5 +6,7 @@
 
 pub mod count;
 pub mod ir;
+#[cfg(feature = "lean-fonts")]
+mod lean_coverage;
 pub mod render;
 mod theme;

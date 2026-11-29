@@ -547,6 +547,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ttf-parser",
+ "unicode-linebreak",
  "unicode-segmentation",
  "zip",
 ]
@@ -556,6 +557,8 @@ name = "lyset-wasm"
 version = "0.1.0"
 dependencies = [
  "lyset",
+ "oxml-layout",
+ "serde_json",
  "wasm-bindgen",
 ]
 
@@ -689,7 +692,6 @@ dependencies = [
 [[package]]
 name = "oxml-layout"
 version = "0.15.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
 dependencies = [
  "fontdb",
  "harfrust",

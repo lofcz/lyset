@@ -61,7 +61,8 @@ impl Counter {
         let mut warnings = report.warnings;
         warnings.sort();
         warnings.dedup();
-        Ok(PageCount { pages, approximate: ir.presentation.is_some(), warnings })
+        let approximate = ir.presentation.is_some() || uses_left_out_fonts(ir);
+        Ok(PageCount { pages, approximate, warnings })
     }
 
     /// JSON in, JSON out: `{"pages", "approximate", "warnings"}` or `{"error"}`.
@@ -140,6 +141,53 @@ pub fn scale_docx_fonts(bytes: &[u8], factor: f64) -> Result<Vec<u8>, String> {
         out.write_all(&data).map_err(|e| format!("write docx {name}: {e}"))?;
     }
     Ok(out.finish().map_err(|e| format!("write docx: {e}"))?.into_inner())
+}
+
+#[cfg(not(feature = "lean-fonts"))]
+fn uses_left_out_fonts(_ir: &PrintDocument) -> bool {
+    false
+}
+
+/// Whether some text could be laid out differently without the bundled font
+/// the lean build leaves out (src/lean_coverage.rs), or is complex-script text
+/// (Thai, Lao, Khmer, Myanmar), which the lean build breaks without the ICU
+/// word models. Fallback can reach any character, so every string counts.
+#[cfg(feature = "lean-fonts")]
+fn uses_left_out_fonts(ir: &PrintDocument) -> bool {
+    use crate::lean_coverage::RISKY;
+    use rdocx::{equation_from_latex, equation_from_mathml, OfficeMath};
+    use serde_json::Value;
+
+    fn risky(text: &str) -> bool {
+        text.chars().any(|c| {
+            let code = c as u32;
+            unicode_linebreak::break_property(code) == unicode_linebreak::BreakClass::ComplexContext
+                || RISKY.iter().any(|&(start, end)| (start..=end).contains(&code))
+        })
+    }
+    fn walk(value: &Value) -> bool {
+        match value {
+            Value::String(s) => risky(s),
+            Value::Array(items) => items.iter().any(walk),
+            Value::Object(map) => {
+                if map.get("kind").and_then(Value::as_str) == Some("math") {
+                    // Entities and TeX commands become characters only after conversion.
+                    let converted = match map.get("mathml").and_then(Value::as_str) {
+                        Some(mathml) => equation_from_mathml(mathml),
+                        None => equation_from_latex(map.get("tex").and_then(Value::as_str).unwrap_or("")),
+                    };
+                    let xml = converted.ok().and_then(|c| OfficeMath::inline(c.value.expressions).to_xml().ok());
+                    if xml.is_some_and(|xml| risky(&String::from_utf8_lossy(&xml))) {
+                        return true;
+                    }
+                }
+                map.iter().any(|(key, v)| !matches!(key.as_str(), "data" | "html" | "css" | "presentation") && walk(v))
+            }
+            _ => false,
+        }
+    }
+    // Serialization cannot fail for plain data; if it did, approximate is the safe side.
+    serde_json::to_value(ir).map_or(true, |value| walk(&value))
 }
 
 fn error_json(message: &str) -> String {
