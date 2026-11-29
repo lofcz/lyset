@@ -31,10 +31,6 @@ if drift:
     sys.exit("wasm/Cargo.lock drifted from Cargo.lock:\n  " + "\n  ".join(sorted(drift)))
 PY
 
-# The lean oxml-layout features live on rdocx branch wasm-lean, checked out
-# next to lyset (see wasm/Cargo.toml [patch]).
-rdocx_wasm="$root/../rdocx-wasm"
-[ -d "$rdocx_wasm/crates/oxml-layout" ] || { echo "missing $rdocx_wasm (rdocx branch wasm-lean)" >&2; exit 1; }
 ls "$root"/wasm/fonts/*.ttf >/dev/null || { echo "missing wasm/fonts: run tools/layout-fonts.py" >&2; exit 1; }
 
 wasm-pack build "$root/wasm" --target web --release --no-pack \
@@ -46,8 +42,6 @@ cp "$out/lyset_wasm.js" "$out/lyset_wasm.d.ts" "$out/lyset_wasm_bg.wasm" "$out/l
 lyset_rev=$(git -C "$root" rev-parse HEAD)
 dirty=$(git -C "$root" status --porcelain -- src wasm Cargo.toml Cargo.lock | head -1)
 rdocx_rev=$(grep -o 'lofcz/rdocx?rev=[0-9a-f]*' "$root/wasm/Cargo.lock" | head -1 | cut -d= -f2)
-rdocx_wasm_rev=$(git -C "$rdocx_wasm" rev-parse HEAD)
-rdocx_wasm_dirty=$(git -C "$rdocx_wasm" status --porcelain -- crates/oxml-layout | head -1)
 fonts_bytes=$(cat "$root"/wasm/fonts/*.ttf | wc -c)
 wasm_bytes=$(wc -c < "$dest/lyset_wasm_bg.wasm")
 gzip_bytes=$(gzip -9 -c "$dest/lyset_wasm_bg.wasm" | wc -c)
@@ -65,7 +59,7 @@ bytes, \`tools/layout-fonts.py\`), so a count equals the page count of the PDF \
 writes for the same IR.
 
 - lyset: \`$lyset_rev\`${dirty:+ (with uncommitted changes)}
-- rdocx: \`$rdocx_rev\`, with oxml-layout from branch wasm-lean \`$rdocx_wasm_rev\`${rdocx_wasm_dirty:+ (with uncommitted changes)}
+- rdocx: \`$rdocx_rev\` (lean oxml-layout features: runtime-bundled-fonts, uax14-only-line-breaks)
 - $toolchain, $pack, \`wasm-pack build wasm --target web --release\`
 - \`lyset_wasm_bg.wasm\`: $wasm_bytes bytes (gzip -9: $gzip_bytes, brotli -q 11: $brotli_bytes)
 

@@ -98,8 +98,8 @@ The WebAssembly build is lean (feature `lean-fonts`):
   Liberation Serif is left out; Liberation Sans, earlier in the coverage
   fallback order, draws everything it draws except a few private-use
   characters (`src/lean_coverage.rs`).
-- oxml-layout comes from rdocx branch `wasm-lean` (`../rdocx-wasm`, see the
-  `[patch]` in `wasm/Cargo.toml`) with `runtime-bundled-fonts` (the counter
+- oxml-layout is built at the same pinned rdocx revision as the CLI, with the
+  opt-in features `runtime-bundled-fonts` (the counter
   registers `wasm/fonts`) and `uax14-only-line-breaks` (no ICU word models;
   they only split runs of Thai, Lao, Khmer or Myanmar letters).
 - text with those private-use characters or complex-script letters is counted

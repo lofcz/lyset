@@ -662,7 +662,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "oxml-chart"
 version = "0.15.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "oxml-core",
  "oxml-drawing",
@@ -674,7 +674,7 @@ dependencies = [
 [[package]]
 name = "oxml-core"
 version = "0.15.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "quick-xml",
  "thiserror",
@@ -683,7 +683,7 @@ dependencies = [
 [[package]]
 name = "oxml-drawing"
 version = "0.15.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "oxml-core",
  "quick-xml",
@@ -692,6 +692,7 @@ dependencies = [
 [[package]]
 name = "oxml-layout"
 version = "0.15.0"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "fontdb",
  "harfrust",
@@ -706,12 +707,12 @@ dependencies = [
 [[package]]
 name = "oxml-media"
 version = "0.15.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 
 [[package]]
 name = "oxml-opc"
 version = "0.15.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "quick-xml",
  "thiserror",
@@ -721,7 +722,7 @@ dependencies = [
 [[package]]
 name = "oxml-pdf"
 version = "0.15.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "jpeg-encoder",
  "miniz_oxide 0.9.1",
@@ -738,7 +739,7 @@ dependencies = [
 [[package]]
 name = "oxml-sml"
 version = "0.15.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "oxml-opc",
  "quick-xml",
@@ -926,7 +927,7 @@ dependencies = [
 [[package]]
 name = "rdocx"
 version = "0.17.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "base64 0.23.1",
  "encoding_rs",
@@ -955,7 +956,7 @@ dependencies = [
 [[package]]
 name = "rdocx-html"
 version = "0.17.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "rdocx-oxml",
 ]
@@ -963,7 +964,7 @@ dependencies = [
 [[package]]
 name = "rdocx-layout"
 version = "0.17.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "oxml-chart",
  "oxml-drawing",
@@ -976,7 +977,7 @@ dependencies = [
 [[package]]
 name = "rdocx-oxml"
 version = "0.17.0"
-source = "git+https://github.com/lofcz/rdocx?rev=ae1878982c682ee57c20b3fb86936fbe7b0f908a#ae1878982c682ee57c20b3fb86936fbe7b0f908a"
+source = "git+https://github.com/lofcz/rdocx?rev=21f7c13025ff8f867108fae9101a1792ecd7d859#21f7c13025ff8f867108fae9101a1792ecd7d859"
 dependencies = [
  "itoa",
  "oxml-core",

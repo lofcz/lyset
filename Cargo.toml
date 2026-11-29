@@ -18,8 +18,8 @@ path = "src/main.rs"
 # Caladea / Liberation).
 # Upstream S96 (rdocx 0.17.0), retaining the fork's export and math fixes
 # and TeX atom spacing for OfficeMath (ae187898).
-rdocx = { git = "https://github.com/lofcz/rdocx", rev = "ae1878982c682ee57c20b3fb86936fbe7b0f908a", default-features = false }
-oxml-media = { git = "https://github.com/lofcz/rdocx", rev = "ae1878982c682ee57c20b3fb86936fbe7b0f908a" }
+rdocx = { git = "https://github.com/lofcz/rdocx", rev = "21f7c13025ff8f867108fae9101a1792ecd7d859", default-features = false }
+oxml-media = { git = "https://github.com/lofcz/rdocx", rev = "21f7c13025ff8f867108fae9101a1792ecd7d859" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
@@ -39,7 +39,7 @@ lean-fonts = ["dep:unicode-linebreak"]
 
 [dev-dependencies]
 # Page-frame inspection in render tests.
-oxml-layout = { git = "https://github.com/lofcz/rdocx", rev = "ae1878982c682ee57c20b3fb86936fbe7b0f908a", default-features = false }
+oxml-layout = { git = "https://github.com/lofcz/rdocx", rev = "21f7c13025ff8f867108fae9101a1792ecd7d859", default-features = false }
 # Reading package parts back in DOCX regression tests.
 zip = { version = "8", default-features = false, features = ["deflate"] }
 
