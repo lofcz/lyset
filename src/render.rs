@@ -626,8 +626,9 @@ fn write_inlines(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline], base:
 fn write_inlines_inner(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline], base: &RunStyle) {
     for inline in inlines {
         match inline {
-            Inline::Text { text, bold, italic, underline, strike, code, sup, sub, tone, color } => {
+            Inline::Text { text, bold, italic, underline, strike, code, sup, sub, tone, color, highlight } => {
                 let mut style = base.clone();
+                let fill = highlight.as_deref().and_then(token_color);
                 if let Some(bold) = bold { style.bold = *bold; }
                 if let Some(italic) = italic { style.italic = *italic; }
                 if let Some(tone) = tone {
@@ -652,6 +653,9 @@ fn write_inlines_inner(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline],
                     }
                     if sub.unwrap_or(false) {
                         run.set_subscript();
+                    }
+                    if let Some(fill) = &fill {
+                        run.set_highlight(fill);
                     }
                 });
             }
@@ -1161,7 +1165,7 @@ fn render_grid<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, rows: &[Vec<
 
 fn uppercase_inline(inline: &Inline) -> Inline {
     match inline {
-        Inline::Text { text, bold, italic, underline, strike, code, sup, sub, tone, color } => Inline::Text {
+        Inline::Text { text, bold, italic, underline, strike, code, sup, sub, tone, color, highlight } => Inline::Text {
             text: text.to_uppercase(),
             bold: *bold,
             italic: *italic,
@@ -1172,6 +1176,7 @@ fn uppercase_inline(inline: &Inline) -> Inline {
             sub: *sub,
             tone: *tone,
             color: color.clone(),
+            highlight: highlight.clone(),
         },
         other => other.clone(),
     }
@@ -1751,7 +1756,7 @@ fn render_image<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, image: &Ima
         write_inlines(
             ctx,
             &mut p,
-            &[Inline::Text { text: caption.trim().to_string(), bold: None, italic: None, underline: None, strike: None, code: None, sup: None, sub: None, tone: None, color: None }],
+            &[Inline::Text { text: caption.trim().to_string(), bold: None, italic: None, underline: None, strike: None, code: None, sup: None, sub: None, tone: None, color: None, highlight: None }],
             &run_style_for(ParagraphStyle::Caption),
         );
     }
@@ -2258,6 +2263,37 @@ mod tests {
             assert_eq!(run.italic_value(), Some(false));
         }
         assert!(reopened.to_pdf().unwrap().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn highlighted_text_is_shaded_in_word_and_painted_in_pdf() {
+        let ir = parse(r##"{"version":1,"locale":"cs","kind":"worksheet","title":"Highlights","blocks":[
+          {"kind":"paragraph","content":[
+            {"kind":"text","text":"before "},
+            {"kind":"text","text":"green","highlight":"#bbf7d0"},
+            {"kind":"text","text":" between "},
+            {"kind":"text","text":"pink","highlight":"FBCFE8","bold":true},
+            {"kind":"text","text":" bad","highlight":"pink"}]}]}"##);
+        let (mut doc, _) = render(&ir).unwrap();
+        let reopened = Document::from_bytes(&doc.to_bytes().unwrap()).unwrap();
+        let paragraphs = reopened.paragraphs();
+        let runs: Vec<_> = paragraphs[0].runs().collect();
+        let fill = |text: &str| runs.iter().find(|run| run.text() == text).and_then(|run| run.shading_fill().map(str::to_string));
+        assert_eq!(fill("green").as_deref(), Some("BBF7D0"));
+        assert_eq!(fill("pink").as_deref(), Some("FBCFE8"));
+        assert_eq!(fill("before "), None);
+        assert_eq!(fill(" bad"), None);
+        let layout = reopened.layout().unwrap();
+        let mut fills = Vec::new();
+        for page in &layout.layout.pages {
+            oxml_layout::walk(&page.elements, &mut |element, _| {
+                if let oxml_layout::PositionedElement::FilledRect { color, .. } = element {
+                    fills.push(*color);
+                }
+            });
+        }
+        assert!(fills.contains(&oxml_layout::Color::from_hex("BBF7D0")), "{fills:?}");
+        assert!(fills.contains(&oxml_layout::Color::from_hex("FBCFE8")), "{fills:?}");
     }
 
     #[test]

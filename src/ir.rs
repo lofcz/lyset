@@ -152,6 +152,10 @@ pub enum Inline {
         /// Syntax token foreground, six hexadecimal digits (optional #).
         #[serde(default)]
         color: Option<String>,
+        /// Background behind the text, six hexadecimal digits (optional #):
+        /// a highlight in any colour, written as character shading.
+        #[serde(default)]
+        highlight: Option<String>,
     },
     /// Inline formula. `tex` is the authored LaTeX (kept for text fallbacks
     /// and diagnostics); `mathml` is optional presentation MathML, converted
