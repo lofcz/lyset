@@ -305,12 +305,16 @@ pub struct ListItem {
     pub children: Option<Vec<Block>>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableCell {
     pub blocks: Vec<Block>,
     #[serde(default, rename = "colSpan")]
     pub col_span: Option<u32>,
+    /// Rows the cell covers, its own included. As in HTML, the rows below
+    /// leave the covered cells out.
+    #[serde(default, rename = "rowSpan", skip_serializing_if = "Option::is_none")]
+    pub row_span: Option<u32>,
     #[serde(default)]
     pub align: Option<Align>,
     #[serde(default)]

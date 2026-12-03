@@ -13,9 +13,9 @@ use std::hash::{Hash, Hasher};
 use base64::Engine;
 use unicode_segmentation::UnicodeSegmentation;
 use rdocx::{
-    Alignment, BorderStyle, Cell, Document, HdrFtrType, Length, OfficeMath, Paragraph,
+    Alignment, BodyContentRef, BorderStyle, Cell, Document, HdrFtrType, Length, OfficeMath, Paragraph,
     ParagraphBorderEdge, Table,
-    TabAlignment, UnderlineStyle, VerticalAlignment, equation_from_latex, equation_from_mathml,
+    TabAlignment, UnderlineStyle, VMerge, VerticalAlignment, equation_from_latex, equation_from_mathml,
 };
 
 use crate::ir::{
@@ -82,6 +82,10 @@ pub fn render(ir: &PrintDocument) -> Result<(Document, RenderReport), String> {
     };
     let m = ir.page.as_ref().and_then(|p| p.margins_mm).unwrap_or(t::MARGINS_MM);
     doc.set_page_size(Length::mm(page_w), Length::mm(page_h));
+    // Word's page setup and the printer's paper feed read the orientation, not only the size.
+    if page_w > page_h {
+        doc.set_landscape();
+    }
     doc.set_margins(Length::mm(m[0]), Length::mm(m[1]), Length::mm(m[2]), Length::mm(m[3]));
     doc.set_header_footer_distance(Length::mm(t::HEADER_DISTANCE_MM), Length::mm(t::FOOTER_DISTANCE_MM));
     ctx.content_w = page_w - m[1] - m[3];
@@ -93,6 +97,7 @@ pub fn render(ir: &PrintDocument) -> Result<(Document, RenderReport), String> {
 
     let frame = Frame::new(ctx.content_w);
     render_blocks(&mut doc, &mut ctx, &frame, &ir.blocks);
+    flatten_gaps_before_page_ends(&mut doc);
 
     install_header_footer(&mut doc, &mut ctx, ir);
 
@@ -399,6 +404,8 @@ fn embed_image(doc: &mut Document, ctx: &mut Ctx, image: &Image) {
 // ---------------------------------------------------------------------------
 
 trait Sink {
+    /// Content goes into a table cell rather than onto the page.
+    const IS_CELL: bool;
     fn para(&mut self) -> Paragraph<'_>;
     fn table(&mut self, rows: usize, cols: usize) -> Table<'_>;
     /// Adds a picture paragraph; returns it for alignment / spacing.
@@ -409,6 +416,7 @@ trait Sink {
 }
 
 impl Sink for Document {
+    const IS_CELL: bool = false;
     fn para(&mut self) -> Paragraph<'_> {
         self.add_paragraph("")
     }
@@ -431,6 +439,7 @@ impl Sink for Document {
 }
 
 impl Sink for Cell<'_> {
+    const IS_CELL: bool = true;
     fn para(&mut self) -> Paragraph<'_> {
         self.add_paragraph("")
     }
@@ -459,12 +468,16 @@ fn keep_table_rows(table: &mut Table<'_>, rows: usize, cols: usize, keep: Keep) 
         Keep::ExceptLast => rows.saturating_sub(1),
     };
     for r in 0..limit {
-        for c in 0..cols {
-            let Some(mut cell) = table.cell(r, c) else { continue };
-            for i in 0..cell.paragraph_count() {
-                if let Some(mut p) = cell.paragraph_mut(i) {
-                    p.set_keep_with_next(true);
-                }
+        keep_table_row(table, r, cols);
+    }
+}
+
+fn keep_table_row(table: &mut Table<'_>, row: usize, cols: usize) {
+    for c in 0..cols {
+        let Some(mut cell) = table.cell(row, c) else { continue };
+        for i in 0..cell.paragraph_count() {
+            if let Some(mut p) = cell.paragraph_mut(i) {
+                p.set_keep_with_next(true);
             }
         }
     }
@@ -612,8 +625,9 @@ fn styled_run(p: &mut Paragraph<'_>, text: &str, style: &RunStyle) {
     styled_runs(p, text, style, |_, _| {});
 }
 
-fn write_inlines(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline], base: &RunStyle) {
-    write_inlines_inner(ctx, p, inlines, base);
+/// `line_mm` is the width of the paragraph's lines; a blank never prints longer than one of them.
+fn write_inlines(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline], base: &RunStyle, line_mm: f64) {
+    write_inlines_inner(ctx, p, inlines, base, line_mm);
     // The layout engine sizes an equation from the run that follows it (or
     // the paragraph mark, which carries no size here). A trailing empty run
     // in the base style keeps math-only cells and math-final paragraphs at
@@ -623,7 +637,14 @@ fn write_inlines(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline], base:
     }
 }
 
-fn write_inlines_inner(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline], base: &RunStyle) {
+/// Underscores that fit one line of `line_mm`. A longer run has no break point and would
+/// run on through the neighbouring column or off the paper.
+fn blank_chars(width: u32, size_pt: f64, line_mm: f64) -> usize {
+    let fits = (line_mm * 72.0 / 25.4 / (size_pt * t::UNDERSCORE_EM)).floor();
+    (width.max(3) as usize).min((fits as usize).max(3))
+}
+
+fn write_inlines_inner(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline], base: &RunStyle, line_mm: f64) {
     for inline in inlines {
         match inline {
             Inline::Text { text, bold, italic, underline, strike, code, sup, sub, tone, color, highlight } => {
@@ -659,7 +680,7 @@ fn write_inlines_inner(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline],
                     }
                 });
             }
-            Inline::Html { fallback, .. } => write_inlines(ctx, p, fallback, base),
+            Inline::Html { fallback, .. } => write_inlines(ctx, p, fallback, base, line_mm),
             Inline::Math { tex, mathml } => write_math(ctx, p, tex, mathml.as_deref(), base),
             Inline::Break => p.add_line_break(),
             Inline::Blank { width, answer, reveal } => {
@@ -670,7 +691,7 @@ fn write_inlines_inner(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline],
                         styled_runs(p, ans, &style, |run, _| { run.set_underline_style(UnderlineStyle::Single); });
                     }
                     _ => {
-                        let line = "_".repeat((*width).max(3) as usize);
+                        let line = "_".repeat(blank_chars(*width, base.size, line_mm));
                         let style = base.clone().color(t::BLANK_LINE);
                         styled_run(p, &line, &style);
                     }
@@ -804,6 +825,37 @@ fn gap<S: Sink>(sink: &mut S, pt: f64) {
     run.set_font(t::FONT_BODY);
 }
 
+/// The gap under a table has nothing to separate when a page break or the end of the document
+/// follows. Word needs the paragraph after a final table, so it stays with next to no height:
+/// under a table that fills the page it would otherwise open an empty one.
+fn flatten_gaps_before_page_ends(doc: &mut Document) {
+    const FLAT_PT: f64 = 0.05;
+    const MAX_GAP_PT: f64 = 6.0;
+    let mut flat = Vec::new();
+    let mut gaps = Vec::new();
+    let mut index = 0;
+    for item in doc.body_content() {
+        let BodyContentRef::Paragraph(p) = item else {
+            gaps.clear();
+            continue;
+        };
+        if p.is_page_break_before() {
+            flat.append(&mut gaps);
+        } else if p.text().is_empty() && !p.has_borders() && p.line_spacing().is_some_and(|line| line.to_pt() <= MAX_GAP_PT) {
+            gaps.push(index);
+        } else {
+            gaps.clear();
+        }
+        index += 1;
+    }
+    flat.append(&mut gaps);
+    for index in flat {
+        if let Some(mut p) = doc.paragraph_mut(index) {
+            p.set_line_spacing(FLAT_PT);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Blocks
 // ---------------------------------------------------------------------------
@@ -836,15 +888,15 @@ fn render_block<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, block: &Blo
             let run_style = run_style_for(style);
             if style == ParagraphStyle::Label {
                 let upper: Vec<Inline> = content.iter().map(uppercase_inline).collect();
-                write_inlines(ctx, &mut p, &upper, &run_style);
+                write_inlines(ctx, &mut p, &upper, &run_style, f.inner_width());
             } else {
-                write_inlines(ctx, &mut p, content, &run_style);
+                write_inlines(ctx, &mut p, content, &run_style, f.inner_width());
             }
             if let Some(tr) = trailing {
                 if !tr.is_empty() {
                     p.set_add_tab_stop(TabAlignment::Right, Length::mm(f.width));
                     tab(&mut p, &run_style);
-                    write_inlines(ctx, &mut p, tr, &run_style.clone().with_size(t::PT_META));
+                    write_inlines(ctx, &mut p, tr, &run_style.clone().with_size(t::PT_META), f.inner_width());
                 }
             }
         }
@@ -1013,7 +1065,7 @@ fn render_cards<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, columns: u8
     if items.is_empty() {
         return;
     }
-    let cols = (columns.max(1) as usize).min(4);
+    let cols = (columns.max(1) as usize).min(6);
     let total = frame.inner_width();
     let gutter = if cut { 0.0 } else { 3.0 };
     let col_w = (total - gutter * (cols as f64 - 1.0)) / cols as f64;
@@ -1021,12 +1073,19 @@ fn render_cards<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, columns: u8
     let pad_v = 2.0;
     let (style, sz, color) = if cut { (BorderStyle::Dashed, 6, t::MUTED) } else { (BorderStyle::Single, 8, ctx.accent.as_str()) };
     let color = color.to_string();
+    // A word bank stays with the rest of its short task. A sheet of tall cards fills a good
+    // part of a page on its own and breaks between rows instead.
+    let keep = if items.len().div_ceil(cols) as f64 * height_mm.unwrap_or(10.0) <= t::KEEP_CARDS_MM { ctx.keep } else { Keep::Off };
 
-    for chunk in items.chunks(cols) {
+    // Word needs a paragraph after every table in a cell, which would hold the rows of a cut
+    // sheet apart there, so it is one table. On the page each row is its own.
+    let per_table = if cut && S::IS_CELL { items.len() } else { cols };
+    for (table_index, chunk) in items.chunks(per_table).enumerate() {
         let parts = chunk.iter().map(|c| c.parts.len().max(1)).max().unwrap_or(1);
+        let table_rows = chunk.len().div_ceil(cols) * parts;
         // Solid frames get a gutter column between cards; cut sheets share edges.
         let grid_cols = if cut { cols } else { cols * 2 - 1 };
-        let mut table = sink.table(parts, grid_cols);
+        let mut table = sink.table(table_rows, grid_cols);
         table.set_width(Length::mm(total));
         table.set_layout_fixed();
         if frame.indent > 0.0 {
@@ -1039,7 +1098,7 @@ fn render_cards<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, columns: u8
         table.set_borders(BorderStyle::None, 0, "auto");
         table.set_cell_margins(Length::mm(pad_v), Length::mm(pad_h), Length::mm(pad_v), Length::mm(pad_h));
         let part_h = height_mm.map(|h| h / parts as f64);
-        for r in 0..parts {
+        for r in 0..table_rows {
             if let Some(mut row) = table.row(r) {
                 row.set_cant_split();
                 if let Some(h) = part_h {
@@ -1048,9 +1107,10 @@ fn render_cards<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, columns: u8
             }
         }
         for (ci, card) in chunk.iter().enumerate() {
+            let (first, ci) = (ci / cols * parts, ci % cols);
             let g = if cut { ci } else { ci * 2 };
             for r in 0..parts {
-                let Some(mut cell) = table.cell(r, g) else { continue };
+                let Some(mut cell) = table.cell(first + r, g) else { continue };
                 cell.set_width(Length::mm(col_w));
                 cell.set_borders(style, sz, &color);
                 cell.set_vertical_alignment(VerticalAlignment::Center);
@@ -1074,8 +1134,17 @@ fn render_cards<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, columns: u8
         }
         // A page break between two card rows is fine; between the halves of
         // one card it is not, so chain the part rows with keep-with-next.
-        if parts > 1 {
-            keep_table_rows(&mut table, parts, grid_cols, Keep::ExceptLast);
+        let last_table = (table_index + 1) * per_table >= items.len();
+        for r in 0..table_rows {
+            let within_card = (r + 1) % parts != 0;
+            let in_chain = match keep {
+                Keep::Off => false,
+                Keep::All => true,
+                Keep::ExceptLast => !last_table || r + 1 < table_rows,
+            };
+            if within_card || in_chain {
+                keep_table_row(&mut table, r, grid_cols);
+            }
         }
         gap(sink, if cut { 0.0 } else { 3.0 });
     }
@@ -1272,7 +1341,7 @@ fn render_heading<S: Sink>(
             RunStyle::body().with_size(t::PT_H3).bold()
         }
     };
-    write_inlines(ctx, &mut p, content, &style);
+    write_inlines(ctx, &mut p, content, &style, frame.inner_width());
     if let Some(meta) = meta.filter(|m| !m.trim().is_empty()) {
         p.set_add_tab_stop(TabAlignment::Right, Length::mm(frame.width));
         tab(&mut p, &style);
@@ -1306,7 +1375,7 @@ fn render_list<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, ordered: boo
         let marker_style = if ordered { body.clone().bold().color(&ctx.accent) } else { body.clone().color(&ctx.accent) };
         styled_run(&mut p, &marker, &marker_style);
         tab(&mut p, &body);
-        write_inlines(ctx, &mut p, &item.content, &body);
+        write_inlines(ctx, &mut p, &item.content, &body, frame.indented(gutter).inner_width());
         if let Some(children) = &item.children {
             render_blocks(sink, ctx, &frame.nested_list(gutter), children);
         }
@@ -1402,6 +1471,84 @@ fn cell_plain_text(blocks: &[Block]) -> String {
     out
 }
 
+type RowMerges = Vec<Vec<Option<VMerge>>>;
+
+/// Rows with every cell a `rowSpan` covers written out as an empty one, as Word stores merged
+/// cells, and each cell's place in its merge. Spans reaching past the table or into a cell the
+/// row below already fills end there.
+fn fill_row_spans(rows: &[Vec<TableCell>]) -> (Vec<Vec<TableCell>>, RowMerges) {
+    let span_of = |cell: &TableCell| cell.col_span.unwrap_or(1).max(1) as usize;
+    /// A cell above that still reaches into the current row.
+    struct Open { col: usize, span: usize, rows_left: usize, cell: TableCell }
+    let mut open: Vec<Open> = Vec::new();
+    let mut filled = Vec::with_capacity(rows.len());
+    let mut merges = Vec::with_capacity(rows.len());
+    for (ri, row) in rows.iter().enumerate() {
+        let mut cells = Vec::new();
+        let mut states = Vec::new();
+        let mut next_open = Vec::new();
+        let mut col = 0usize;
+        let mut own = row.iter().peekable();
+        open.sort_by_key(|o: &Open| o.col);
+        let mut above = std::mem::take(&mut open).into_iter().peekable();
+        loop {
+            if above.peek().is_some_and(|o| o.col < col) {
+                above.next();
+                continue;
+            }
+            // A short row still reaches the merged cells further right.
+            if above.peek().is_some_and(|o| o.col == col || own.peek().is_none()) {
+                let mut o = above.next().expect("peeked");
+                if o.col > col {
+                    cells.push(TableCell { col_span: Some((o.col - col) as u32), ..TableCell::default() });
+                    states.push(None);
+                }
+                col = o.col + o.span;
+                cells.push(o.cell.clone());
+                states.push(Some(VMerge::Continue));
+                o.rows_left -= 1;
+                if o.rows_left > 0 {
+                    next_open.push(o);
+                }
+                continue;
+            }
+            let Some(cell) = own.next() else { break };
+            let span = span_of(cell);
+            let rows_left = (cell.row_span.unwrap_or(1).max(1) as usize - 1).min(rows.len() - 1 - ri);
+            if rows_left > 0 {
+                let empty = TableCell { col_span: cell.col_span, shade: cell.shade, ..TableCell::default() };
+                next_open.push(Open { col, span, rows_left, cell: empty });
+            }
+            states.push((rows_left > 0).then_some(VMerge::Restart));
+            cells.push(cell.clone());
+            col += span;
+        }
+        filled.push(cells);
+        merges.push(states);
+        open = next_open;
+    }
+    (filled, merges)
+}
+
+/// A merged cell of a few rows prints on one page; a longer one may break between its rows.
+fn keep_spanned_rows(table: &mut Table<'_>, merges: &RowMerges, cols: usize) {
+    const SHORT_SPAN: usize = 5;
+    let continues = |ri: usize| merges.get(ri).is_some_and(|row| row.contains(&Some(VMerge::Continue)));
+    let mut ri = 0;
+    while ri < merges.len() {
+        let mut end = ri;
+        while continues(end + 1) {
+            end += 1;
+        }
+        if end > ri && end - ri < SHORT_SPAN {
+            for r in ri..end {
+                keep_table_row(table, r, cols);
+            }
+        }
+        ri = end + 1;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_table<S: Sink>(
     sink: &mut S,
@@ -1413,6 +1560,11 @@ fn render_table<S: Sink>(
     style: TableStyle,
     dense: bool,
 ) {
+    let spanned = rows.iter().flatten().any(|c| c.row_span.unwrap_or(1) > 1).then(|| fill_row_spans(rows));
+    let (rows, merges) = match &spanned {
+        Some((rows, merges)) => (rows.as_slice(), Some(merges)),
+        None => (rows, None),
+    };
     let cols = rows.iter().map(|r| r.iter().map(|c| c.col_span.unwrap_or(1).max(1) as usize).sum::<usize>()).max().unwrap_or(0);
     if cols == 0 || rows.is_empty() {
         return;
@@ -1470,6 +1622,21 @@ fn render_table<S: Sink>(
             col += span;
         }
     }
+    if let Some(merges) = merges {
+        for (ri, row) in merges.iter().enumerate() {
+            for (ci, merge) in row.iter().enumerate().filter(|(_, merge)| merge.is_some()) {
+                table.set_cell_vertical_merge(ri, ci, *merge)
+                    .expect("merged cells continue a cell of the same width in the row above");
+            }
+        }
+        keep_spanned_rows(&mut table, merges, cols);
+    }
+    // Header rows never print alone at the foot of a page; they repeat on the next one anyway.
+    if header_rows < rows.len() {
+        for ri in 0..header_rows {
+            keep_table_row(&mut table, ri, cols);
+        }
+    }
     keep_table_rows(&mut table, rows.len(), cols, ctx.keep);
     gap(sink, 4.0);
 }
@@ -1485,6 +1652,7 @@ fn render_cell_blocks(cell: &mut Cell<'_>, ctx: &mut Ctx, frame: &Frame, blocks:
                 let mut p = cell.para();
                 spacing(&mut p, 0.0, 1.5);
                 let extra = indent.unwrap_or(0) as f64 * t::LIST_INDENT_MM;
+                let line_mm = frame.indented(extra).inner_width();
                 if extra > 0.0 {
                     p.set_indent_left(Length::mm(extra));
                 }
@@ -1498,14 +1666,14 @@ fn render_cell_blocks(cell: &mut Cell<'_>, ctx: &mut Ctx, frame: &Frame, blocks:
                 }
                 if style == ParagraphStyle::Label {
                     let upper: Vec<Inline> = content.iter().map(uppercase_inline).collect();
-                    write_inlines(ctx, &mut p, &upper, &rs);
+                    write_inlines(ctx, &mut p, &upper, &rs, line_mm);
                 } else {
-                    write_inlines(ctx, &mut p, content, &rs);
+                    write_inlines(ctx, &mut p, content, &rs, line_mm);
                 }
                 if let Some(tr) = trailing.as_ref().filter(|tr| !tr.is_empty()) {
                     p.set_add_tab_stop(TabAlignment::Right, Length::mm(frame.width));
                     tab(&mut p, &rs);
-                    write_inlines(ctx, &mut p, tr, &rs);
+                    write_inlines(ctx, &mut p, tr, &rs, line_mm);
                 }
             }
             other => render_block(cell, ctx, frame, other),
@@ -1758,6 +1926,7 @@ fn render_image<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, image: &Ima
             &mut p,
             &[Inline::Text { text: caption.trim().to_string(), bold: None, italic: None, underline: None, strike: None, code: None, sup: None, sub: None, tone: None, color: None, highlight: None }],
             &run_style_for(ParagraphStyle::Caption),
+            frame.inner_width(),
         );
     }
 }
@@ -1905,9 +2074,9 @@ fn render_task<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, number: Opti
     let prompt_style = RunStyle::body().bold();
     let mut trailing: Option<&[Inline]> = None;
     if !prompt.is_empty() {
-        write_inlines(ctx, &mut p, prompt, &prompt_style);
+        write_inlines(ctx, &mut p, prompt, &prompt_style, inner.inner_width());
     } else if let Some((Block::Paragraph { content, trailing: tr, style: None | Some(ParagraphStyle::Body | ParagraphStyle::Lead | ParagraphStyle::Small | ParagraphStyle::Caption | ParagraphStyle::Label), .. }, rest)) = blocks.split_first() {
-        write_inlines(ctx, &mut p, content, &RunStyle::body());
+        write_inlines(ctx, &mut p, content, &RunStyle::body(), inner.inner_width());
         trailing = tr.as_deref().filter(|x| !x.is_empty());
         body_blocks = rest;
     }
@@ -1915,7 +2084,7 @@ fn render_task<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, number: Opti
         p.set_add_tab_stop(TabAlignment::Right, Length::mm(frame.width));
         tab(&mut p, &RunStyle::body());
         if let Some(tr) = trailing {
-            write_inlines(ctx, &mut p, tr, &RunStyle::body());
+            write_inlines(ctx, &mut p, tr, &RunStyle::body(), inner.inner_width());
             if points.is_some() {
                 styled_run(&mut p, "    ", &RunStyle::body());
             }
@@ -2005,7 +2174,7 @@ fn write_option<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, gutter: f64
     styled_run(&mut p, &format!("{})", item.label), &label_style);
     tab(&mut p, &RunStyle::body());
     let text_style = if correct { RunStyle::body().bold().color(t::ANSWER) } else { RunStyle::body() };
-    write_inlines(ctx, &mut p, &item.content, &text_style);
+    write_inlines(ctx, &mut p, &item.content, &text_style, frame.indented(gutter).inner_width());
     if let Some(image) = &item.image {
         let f = frame.indented(gutter);
         render_image(sink, ctx, &f, image, Some(Align::Left), Some(45.0));
@@ -3101,5 +3270,203 @@ mod tests {
             .map(|xml| xml.split("<m:t>").skip(1).map(|t| t.split_once("</m:t>").unwrap().0.to_owned()).collect())
             .collect();
         assert_eq!(runs, [vec!["(−3;2]"], vec!["[−1", ",", "1]"], vec!["2,5"]]);
+    }
+
+    /// Every text run of the document: page, left edge, right edge, baseline, text (points).
+    fn runs(doc: &Document) -> Vec<(usize, f64, f64, f64, String)> {
+        let mut out = Vec::new();
+        for (page, frame) in doc.layout().expect("layout").layout.pages.iter().enumerate() {
+            oxml_layout::walk(&frame.elements, &mut |element, transform| {
+                if let oxml_layout::PositionedElement::Text(run) = element {
+                    let x = transform.e + run.origin.x;
+                    out.push((page, x, x + run.advances.iter().sum::<f64>(), transform.f + run.origin.y, run.text.clone()));
+                }
+            });
+        }
+        out
+    }
+
+    fn page_of(doc: &Document, needle: &str) -> usize {
+        runs(doc).iter().find(|run| run.4.contains(needle)).unwrap_or_else(|| panic!("{needle} is not printed")).0
+    }
+
+    fn page_count(doc: &Document) -> usize {
+        doc.layout().expect("layout").layout.pages.len()
+    }
+
+    fn document_xml(doc: &mut Document) -> String {
+        let bytes = doc.to_bytes().expect("DOCX");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+        xml
+    }
+
+    fn para(text: &str) -> serde_json::Value {
+        serde_json::json!({ "kind": "paragraph", "content": [{ "kind": "text", "text": text }] })
+    }
+
+    fn cell(text: &str) -> serde_json::Value {
+        serde_json::json!({ "blocks": [para(text)] })
+    }
+
+    fn sheet(blocks: serde_json::Value) -> PrintDocument {
+        parse(&serde_json::json!({ "version": 1, "locale": "cs", "kind": "activity", "title": "T", "blocks": blocks }).to_string())
+    }
+
+    #[test]
+    fn landscape_is_marked_in_the_word_file() {
+        let page = |orientation: &str| {
+            let ir = parse(&serde_json::json!({ "version": 1, "locale": "cs", "kind": "activity", "title": "T",
+                "page": { "orientation": orientation }, "blocks": [para("text")] }).to_string());
+            let (mut doc, _) = render(&ir).expect("render");
+            let xml = document_xml(&mut doc);
+            let start = xml.find("<w:pgSz").expect("page size");
+            xml[start..start + xml[start..].find('>').unwrap()].to_string()
+        };
+        let landscape = page("landscape");
+        assert!(landscape.contains(r#"w:orient="landscape""#) && landscape.contains(r#"w:w="16837""#), "{landscape}");
+        assert!(!page("portrait").contains("landscape"));
+    }
+
+    #[test]
+    fn a_word_bank_prints_on_the_page_of_its_task() {
+        let chips = |prefix: &str, height: f64, count: usize| serde_json::json!({
+            "kind": "cards", "columns": 4, "heightMm": height,
+            "items": (0..count).map(|i| serde_json::json!({ "parts": [{ "blocks": [para(&format!("{prefix}{i}"))] }] })).collect::<Vec<_>>()
+        });
+        let table = serde_json::json!({ "kind": "table", "headerRows": 1, "rows": [
+            [cell("Skupina"), cell("Slova")], [cell("první"), cell("")], [cell("druhá"), cell("")], [cell("třetí"), cell("KONEC")]
+        ] });
+        for filler in (150..230).step_by(6) {
+            let ir = sheet(serde_json::json!([
+                { "kind": "spacer", "heightMm": filler },
+                { "kind": "task", "number": 1, "prompt": [{ "kind": "text", "text": "ZADANI" }], "blocks": [chips("slovo", 8.0, 8), table.clone()] },
+            ]));
+            let (doc, _) = render(&ir).expect("render");
+            let pages = ["ZADANI", "slovo0", "slovo7", "Skupina", "KONEC"].map(|text| page_of(&doc, text));
+            assert!(pages.iter().all(|page| *page == pages[0]), "{filler} mm: {pages:?}");
+        }
+        // Tall cards fill pages themselves: they start under their prompt and break between rows.
+        let ir = sheet(serde_json::json!([
+            { "kind": "spacer", "heightMm": 60 },
+            { "kind": "task", "number": 1, "prompt": [{ "kind": "text", "text": "ZADANI" }], "blocks": [chips("karta", 60.0, 16), table] },
+        ]));
+        let (doc, _) = render(&ir).expect("render");
+        assert_eq!((page_of(&doc, "ZADANI"), page_of(&doc, "karta0"), page_of(&doc, "karta15")), (0, 0, 1));
+    }
+
+    #[test]
+    fn header_rows_stay_with_the_first_body_row() {
+        let rows = |body: usize, first: &str| {
+            let mut rows = vec![serde_json::json!([cell("HLAVICKA"), cell("B")]), serde_json::json!([cell("PODHLAVICKA"), cell("D")])];
+            rows.extend((0..body).map(|i| serde_json::json!([cell(&if i == 0 { format!("PRVNI {first}") } else { format!("r{i}") }), cell("x")])));
+            serde_json::json!({ "kind": "table", "headerRows": 2, "rows": rows })
+        };
+        for filler in 220..262 {
+            let (doc, _) = render(&sheet(serde_json::json!([{ "kind": "spacer", "heightMm": filler }, rows(8, "")]))).expect("render");
+            let first = page_of(&doc, "PRVNI");
+            assert_eq!(page_of(&doc, "HLAVICKA"), first, "{filler} mm");
+            assert_eq!(page_of(&doc, "PODHLAVICKA"), first, "{filler} mm");
+        }
+        // A first row no page can hold still prints, with nothing lost and no empty page before it.
+        let long = "dlouhý text ".repeat(900) + "POSLEDNI";
+        let (doc, _) = render(&sheet(serde_json::json!([para("uvod"), rows(2, &long)]))).expect("render");
+        assert_eq!(page_of(&doc, "HLAVICKA"), page_of(&doc, "uvod"));
+        assert!(page_count(&doc) <= 4, "{} pages", page_count(&doc));
+        let printed: std::collections::HashSet<usize> = runs(&doc).iter().map(|run| run.0).collect();
+        assert_eq!(printed.len(), page_count(&doc), "no empty page");
+    }
+
+    #[test]
+    fn a_table_that_fills_its_page_adds_no_empty_page() {
+        let table = serde_json::json!({ "kind": "table", "rows": [[cell("a"), cell("b")], [cell("KONEC"), cell("c")]] });
+        let mut filled_to_the_edge = 0;
+        for step in 0..60 {
+            let filler = serde_json::json!({ "kind": "spacer", "heightMm": 235.0 + step as f64 * 0.5 });
+            let (doc, _) = render(&sheet(serde_json::json!([filler, table]))).expect("render");
+            assert_eq!(page_count(&doc), page_of(&doc, "KONEC") + 1, "table last, {filler}");
+            let (doc, _) = render(&sheet(serde_json::json!([filler, table, { "kind": "pageBreak" }, para("DALSI")]))).expect("render");
+            assert_eq!(page_of(&doc, "DALSI"), page_of(&doc, "KONEC") + 1, "break after the table, {filler}");
+            filled_to_the_edge += usize::from(page_of(&doc, "KONEC") == 0);
+        }
+        assert!((1..60).contains(&filled_to_the_edge), "the sweep passes the foot of the page");
+    }
+
+    #[test]
+    fn a_blank_never_prints_past_the_end_of_its_line() {
+        let blank = |width: u32| serde_json::json!({ "kind": "paragraph", "content": [{ "kind": "blank", "width": width }] });
+        let underscores = |block: serde_json::Value| {
+            let (doc, _) = render(&sheet(serde_json::json!([block]))).expect("render");
+            runs(&doc).into_iter().filter(|run| run.4.contains("___")).collect::<Vec<_>>()
+        };
+        let mm = |pt: f64| pt * 25.4 / 72.0;
+        let right = t::PAGE_W_MM - t::MARGINS_MM[1];
+        for (block, limit) in [
+            (blank(400), right),
+            (serde_json::json!({ "kind": "task", "prompt": [{ "kind": "blank", "width": 400 }], "blocks": [blank(400)] }), right),
+            (serde_json::json!({ "kind": "list", "ordered": true, "items": [{ "content": [{ "kind": "blank", "width": 400 }] }] }), right),
+            (serde_json::json!({ "kind": "panel", "variant": "tip", "blocks": [blank(400)] }), right - 3.0),
+            (serde_json::json!({ "kind": "table", "columns": [1, 1, 1], "rows": [[{ "blocks": [blank(400)] }, cell("a"), cell("b")]] }),
+                t::MARGINS_MM[3] + (right - t::MARGINS_MM[3]) / 3.0),
+        ] {
+            let lines = underscores(block.clone());
+            assert!(!lines.is_empty());
+            for line in lines {
+                assert!(mm(line.2) <= limit + 0.1, "{block}: ends at {:.1} mm, limit {limit:.1}", mm(line.2));
+                assert!(mm(line.2) > limit - 8.0, "{block}: the line is still used, ends at {:.1} mm", mm(line.2));
+            }
+        }
+        // One that fits keeps its authored length.
+        assert_eq!(underscores(blank(40))[0].4.chars().count(), 40);
+    }
+
+    #[test]
+    fn merged_rows_keep_the_columns_in_word_and_pdf() {
+        let span = |text: &str, rows: u32, cols: u32| serde_json::json!({ "blocks": [para(text)], "rowSpan": rows, "colSpan": cols });
+        // A two-row header, as in a record sheet: the second row holds only the middle labels.
+        let ir = sheet(serde_json::json!([{ "kind": "table", "headerRows": 2, "columns": [1, 2, 1, 1, 1], "style": "grid", "rows": [
+            [span("Kod", 2, 1), span("Cil", 2, 1), { "blocks": [para("Hodnoceni")], "colSpan": 2 }, span("Poznamka", 2, 1)],
+            [cell("prvni"), cell("druhe")],
+            [cell("A1"), cell("B1"), cell("C1"), cell("D1"), cell("E1")],
+            [span("A2", 9, 1), cell("B2"), cell("C2"), cell("D2"), cell("E2")],
+            [cell("B3"), cell("C3"), cell("D3"), cell("E3")]
+        ] }]));
+        let (mut doc, report) = render(&ir).expect("render");
+        assert!(report.warnings.is_empty());
+        let xml = document_xml(&mut doc);
+        assert_eq!(xml.matches(r#"<w:vMerge w:val="restart"/>"#).count(), 4);
+        assert_eq!(xml.matches("<w:vMerge/>").count() + xml.matches(r#"<w:vMerge w:val="continue"/>"#).count(), 4);
+        let reopened = Document::from_bytes(&doc.to_bytes().unwrap()).expect("reopen");
+        for document in [&doc, &reopened] {
+            let runs = runs(document);
+            let left = |text: &str| runs.iter().find(|run| run.4 == text).unwrap_or_else(|| panic!("{text}")).1;
+            for (above, below) in [("Kod", "A1"), ("Cil", "B1"), ("Hodnoceni", "C1"), ("prvni", "C1"), ("druhe", "D1"), ("Poznamka", "E1"),
+                ("A1", "A2"), ("B2", "B3"), ("E2", "E3")] {
+                assert!((left(above) - left(below)).abs() < 0.6, "{above} {} / {below} {}", left(above), left(below));
+            }
+        }
+    }
+
+    #[test]
+    fn cut_cards_in_a_cell_are_one_strip_and_six_fit_a_row() {
+        let cards = |columns: u32, count: usize| serde_json::json!({
+            "kind": "cards", "columns": columns, "heightMm": 24, "cut": true,
+            "items": (0..count).map(|i| serde_json::json!({ "badge": "1", "parts": [{ "blocks": [para(&format!("k{i}."))] }] })).collect::<Vec<_>>()
+        });
+        let (doc, _) = render(&sheet(serde_json::json!([{ "kind": "table", "style": "plain", "rows": [[{ "blocks": [cards(1, 4)] }, cell("vedle")]] }]))).expect("render");
+        let all = runs(&doc);
+        let y = |text: &str| all.iter().find(|run| run.4 == text).unwrap().3;
+        for (a, b) in [("k0.", "k1."), ("k2.", "k3.")] {
+            let step = (y(b) - y(a)) * 25.4 / 72.0;
+            assert!((step - 24.0).abs() < 0.6, "cards share their edge, {step:.1} mm apart");
+        }
+        for columns in [5, 6] {
+            let (doc, _) = render(&sheet(serde_json::json!([cards(columns, 12)]))).expect("render");
+            let all = runs(&doc);
+            let row = |i: usize| all.iter().find(|run| run.4 == format!("k{i}.")).unwrap().3;
+            assert_eq!(row(0), row(columns as usize - 1), "{columns} in a row");
+            assert!(row(columns as usize) > row(0));
+        }
     }
 }

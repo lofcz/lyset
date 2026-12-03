@@ -77,6 +77,12 @@ pub fn char_width_mm(pt: f64) -> f64 {
     pt * 0.5 * 0.3528
 }
 
+/// Advance of `_` in Carlito and Carlito Bold, in em.
+pub const UNDERSCORE_EM: f64 = 0.4985;
+
+/// Cards up to this height stay on one page with the rest of a short task.
+pub const KEEP_CARDS_MM: f64 = 100.0;
+
 /// Tasks whose body is at most this many estimated characters (roughly a
 /// third of a page) are kept on a single page as a keep-with-next chain.
 pub const KEEP_TASK_CHARS: usize = 1100;

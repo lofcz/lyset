@@ -1,6 +1,6 @@
 [package]
 name = "lyset"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "Render a print-document IR to DOCX, PDF, and page PNGs via rdocx."
 repository = "https://github.com/lofcz/lyset"
