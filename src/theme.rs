@@ -8,6 +8,7 @@ use crate::ir::PanelVariant;
 
 pub const FONT_BODY: &str = "Calibri";
 pub const FONT_MONO: &str = "Courier New";
+pub const FONT_MATH: &str = "Cambria Math";
 
 pub const PT_BODY: f64 = 10.5;
 pub const PT_LEAD: f64 = 11.5;

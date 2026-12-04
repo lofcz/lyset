@@ -13,9 +13,9 @@ use std::hash::{Hash, Hasher};
 use base64::Engine;
 use unicode_segmentation::UnicodeSegmentation;
 use rdocx::{
-    Alignment, BodyContentRef, BorderStyle, Cell, Document, HdrFtrType, Length, OfficeMath, Paragraph,
-    ParagraphBorderEdge, Table,
-    TabAlignment, UnderlineStyle, VMerge, VerticalAlignment, equation_from_latex, equation_from_mathml,
+    Alignment, BodyContentRef, BorderStyle, Cell, Document, HalfPoint, HdrFtrType, Length,
+    MathProperties, OfficeMath, Paragraph, ParagraphBorderEdge, RunProperties, Table, TabAlignment,
+    UnderlineStyle, VMerge, VerticalAlignment, equation_from_latex, equation_from_mathml,
 };
 
 use crate::ir::{
@@ -64,6 +64,10 @@ pub fn render(ir: &PrintDocument) -> Result<(Document, RenderReport), String> {
         "http://schemas.microsoft.com/office/word",
         "15",
     ).map_err(|e| format!("set Word compatibility mode: {e}"))?;
+    let mut math_props = MathProperties::new();
+    math_props.math_font = Some(t::FONT_MATH.to_string());
+    doc.set_math_properties(math_props)
+        .map_err(|e| format!("set Word math properties: {e}"))?;
     // The outline emoji font is ~870 KB. Embed it only when some text in the
     // IR has a glyph in it; otherwise every export would carry it unused.
     if ir_needs_emoji_font(ir) {
@@ -729,14 +733,31 @@ fn write_math(ctx: &mut Ctx, p: &mut Paragraph<'_>, tex: &str, mathml: Option<&s
     };
     let reason = match converted {
         Ok(result) if result.diagnostics.is_empty() => {
-            let om = OfficeMath::inline(result.value.expressions);
+            let mut om = OfficeMath::inline(result.value.expressions);
+            let half_points = HalfPoint::from_pt(style.size);
+            let math_r_pr = RunProperties {
+                font_ascii: Some(t::FONT_MATH.to_string()),
+                font_hansi: Some(t::FONT_MATH.to_string()),
+                font_cs: Some(t::FONT_MATH.to_string()),
+                sz: Some(half_points),
+                sz_cs: Some(half_points),
+                color: (!style.color.is_empty()).then(|| style.color.clone()),
+                ..RunProperties::default()
+            };
+            om.apply_run_properties(&math_r_pr);
             // The layout preflight rejects missing math glyphs for both PDF
             // and Word. Catch them per formula so one symbol cannot abort
             // an otherwise printable document.
             match preflight_math(&om) {
                 Err(reason) => reason,
                 Ok(_) => match p.add_equation(om) {
-                    Ok(_) => return,
+                    Ok(_) => {
+                        // Set paragraph mark size so Word's paragraph-level equation
+                        // size inheritance matches surrounding text in headings, leads,
+                        // tables, and body.
+                        p.mark().set_size(style.size);
+                        return;
+                    }
                     Err(e) => format!("could not insert equation: {e}"),
                 },
             }
@@ -768,6 +789,10 @@ fn preflight_math(equation: &OfficeMath) -> Result<(), String> {
         // geometric accents. A cmap-only check would reject drawable vectors
         // and miss runs that need several different fallback faces.
         let mut probe = Document::new();
+        let mut math_props = MathProperties::new();
+        math_props.math_font = Some(t::FONT_MATH.to_string());
+        probe.set_math_properties(math_props)
+            .map_err(|e| format!("preflight math properties: {e}"))?;
         let source = String::from_utf8_lossy(&xml);
         if source.chars().any(uses_emoji_font) { embed_emoji_font(&mut probe)?; }
         if source.chars().any(uses_symbol_font) {
@@ -3468,5 +3493,152 @@ mod tests {
             assert_eq!(row(0), row(columns as usize - 1), "{columns} in a row");
             assert!(row(columns as usize) > row(0));
         }
+    }
+
+    #[test]
+    fn equations_use_cambria_math_and_match_surrounding_text_sizes() {
+        let ir = sheet(serde_json::json!([
+            {
+                "kind": "heading",
+                "level": 1,
+                "content": [
+                    { "kind": "text", "text": "H1 " },
+                    { "kind": "math", "tex": "\\frac{a}{b}" }
+                ]
+            },
+            {
+                "kind": "heading",
+                "level": 2,
+                "content": [
+                    { "kind": "text", "text": "H2 " },
+                    { "kind": "math", "tex": "x^2" }
+                ]
+            },
+            {
+                "kind": "paragraph",
+                "style": "lead",
+                "content": [
+                    { "kind": "text", "text": "Lead " },
+                    { "kind": "math", "tex": "\\sqrt{n}" }
+                ]
+            },
+            {
+                "kind": "paragraph",
+                "content": [
+                    { "kind": "text", "text": "Body " },
+                    { "kind": "math", "tex": "\\frac{1}{2}" }
+                ]
+            },
+            {
+                "kind": "table",
+                "rows": [[
+                    {
+                        "blocks": [{
+                            "kind": "paragraph",
+                            "content": [
+                                { "kind": "text", "text": "Cell " },
+                                { "kind": "math", "tex": "y_0" }
+                            ]
+                        }]
+                    }
+                ]]
+            }
+        ]));
+
+        let (mut doc, report) = render(&ir).expect("render");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+        let bytes = doc.to_bytes().expect("DOCX bytes");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+
+        let mut settings_xml = String::new();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("word/settings.xml").expect("word/settings.xml"),
+            &mut settings_xml,
+        )
+        .unwrap();
+        assert!(
+            settings_xml.contains(r#"<m:mathPr"#)
+                && settings_xml.contains(r#"<m:mathFont m:val="Cambria Math"/>"#),
+            "settings.xml missing Cambria Math mathPr: {settings_xml}"
+        );
+
+        let mut doc_xml = String::new();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("word/document.xml").expect("word/document.xml"),
+            &mut doc_xml,
+        )
+        .unwrap();
+
+        // Extract every <w:p ...>...</w:p> that contains an <m:oMath
+        let expected_sizes: &[(&str, &str)] = &[
+            ("H1 ", "40"),   // PT_H1 = 20.0pt -> 40 half-points
+            ("H2 ", "27"),   // PT_H2 = 13.5pt -> 27 half-points
+            ("Lead ", "23"), // PT_LEAD = 11.5pt -> 23 half-points
+            ("Body ", "21"), // PT_BODY = 10.5pt -> 21 half-points
+            ("Cell ", "20"), // table cell text = 10.0pt -> 20 half-points
+        ];
+        for (marker, half_pts) in expected_sizes {
+            let marker_pos = doc_xml
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing marker {marker:?} in document.xml"));
+            let p_start = doc_xml[..marker_pos]
+                .rfind("<w:p>")
+                .or_else(|| doc_xml[..marker_pos].rfind("<w:p "))
+                .expect("paragraph start");
+            let p_end = marker_pos + doc_xml[marker_pos..].find("</w:p>").expect("paragraph end");
+            let p_xml = &doc_xml[p_start..p_end];
+
+            // Paragraph mark <w:pPr><w:rPr> carries matching size
+            let ppr_end = p_xml.find("</w:pPr>").expect("w:pPr");
+            let ppr = &p_xml[..ppr_end];
+            assert!(
+                ppr.contains(&format!(r#"<w:sz w:val="{half_pts}"/>"#))
+                    && ppr.contains(&format!(r#"<w:szCs w:val="{half_pts}"/>"#)),
+                "{marker} paragraph mark missing sz={half_pts}: {ppr}"
+            );
+
+            // <m:oMath> runs and <m:ctrlPr> carry Cambria Math + matching size
+            let omath_start = p_xml.find("<m:oMath").expect("m:oMath");
+            let omath = &p_xml[omath_start..];
+            assert!(
+                omath.contains(r#"<m:ctrlPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math" w:cs="Cambria Math"/>"#),
+                "{marker} m:ctrlPr missing Cambria Math: {omath}"
+            );
+            assert!(
+                omath.contains(&format!(r#"<w:sz w:val="{half_pts}"/>"#))
+                    && omath.contains(&format!(r#"<w:szCs w:val="{half_pts}"/>"#)),
+                "{marker} oMath missing sz={half_pts}: {omath}"
+            );
+            assert!(
+                omath.contains(r#"<m:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math" w:cs="Cambria Math"/>"#)
+                    || omath.contains(r#"</m:rPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math" w:cs="Cambria Math"/>"#),
+                "{marker} m:r missing w:rPr with Cambria Math: {omath}"
+            );
+        }
+
+        // Verify PDF layout scales H1 equation larger than body equation
+        let reopened = Document::from_bytes(&bytes).expect("reopen");
+        let layout = reopened.layout().expect("layout");
+        let mut sizes_by_text: Vec<(String, f64)> = Vec::new();
+        oxml_layout::walk(&layout.layout.pages[0].elements, &mut |el, _| {
+            if let oxml_layout::PositionedElement::Text(run) = el {
+                sizes_by_text.push((run.text.clone(), run.font_size));
+            }
+        });
+        let a_size = sizes_by_text
+            .iter()
+            .find(|(text, _)| text == "a")
+            .expect("H1 fraction numerator")
+            .1;
+        let one_size = sizes_by_text
+            .iter()
+            .find(|(text, _)| text == "1")
+            .expect("Body fraction numerator")
+            .1;
+        assert!(
+            a_size > one_size * 1.6,
+            "H1 equation ({a_size}pt) should be much larger than body equation ({one_size}pt)"
+        );
     }
 }
