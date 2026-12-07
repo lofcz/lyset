@@ -84,14 +84,29 @@ pub fn render(ir: &PrintDocument) -> Result<(Document, RenderReport), String> {
         Some(Orientation::Landscape) => (t::PAGE_H_MM, t::PAGE_W_MM),
         _ => (t::PAGE_W_MM, t::PAGE_H_MM),
     };
-    let m = ir.page.as_ref().and_then(|p| p.margins_mm).unwrap_or(t::MARGINS_MM);
+    let m = match ir.page.as_ref().and_then(|p| p.margins_mm) {
+        Some(m) => {
+            let valid = m.iter().all(|v| v.is_finite() && *v >= 0.0)
+                && m[1] + m[3] < page_w - 20.0
+                && m[0] + m[2] < page_h - 20.0;
+            if valid {
+                m
+            } else {
+                ctx.warnings.push(format!(
+                    "page.marginsMm {:?} is invalid for {:.0}×{:.0} mm page; falling back to defaults",
+                    m, page_w, page_h
+                ));
+                t::MARGINS_MM
+            }
+        }
+        None => t::MARGINS_MM,
+    };
     doc.set_page_size(Length::mm(page_w), Length::mm(page_h));
     // Word's page setup and the printer's paper feed read the orientation, not only the size.
     if page_w > page_h {
         doc.set_landscape();
     }
     doc.set_margins(Length::mm(m[0]), Length::mm(m[1]), Length::mm(m[2]), Length::mm(m[3]));
-    doc.set_header_footer_distance(Length::mm(t::HEADER_DISTANCE_MM), Length::mm(t::FOOTER_DISTANCE_MM));
     ctx.content_w = page_w - m[1] - m[3];
     doc.set_title(&ir.title);
     doc.set_author("lyset");
@@ -103,7 +118,7 @@ pub fn render(ir: &PrintDocument) -> Result<(Document, RenderReport), String> {
     render_blocks(&mut doc, &mut ctx, &frame, &ir.blocks);
     flatten_gaps_before_page_ends(&mut doc);
 
-    install_header_footer(&mut doc, &mut ctx, ir);
+    install_header_footer(&mut doc, &mut ctx, ir, m);
 
     Ok((doc, RenderReport { warnings: ctx.warnings }))
 }
@@ -1831,13 +1846,24 @@ fn estimate_chars(blocks: &[Block]) -> usize {
             Block::Image { .. } | Block::Gallery { .. } => 600,
             Block::Facts { rows } => rows.len() * 60,
             Block::AnswerLines { lines } => *lines as usize * 90,
-            Block::AnswerBox { .. } => 400,
+            Block::AnswerBox { height_mm } => (*height_mm * 18.0).round().max(200.0) as usize,
             Block::Fields { .. } => 80,
             Block::Task { blocks, .. } => 30 + estimate_chars(blocks),
             Block::Options { items: opts, .. } => opts.iter().map(|o| 10 + inl(&o.content)).sum(),
-            Block::Cards { items: cards, .. } => cards.iter().map(|c| 60 + c.parts.iter().map(|p| estimate_chars(&p.blocks)).sum::<usize>()).sum(),
+            Block::Cards { columns, height_mm, items: cards, .. } => {
+                let cols = (*columns).max(1) as usize;
+                let row_min = height_mm.map(|h| (h * 18.0).round().max(0.0) as usize).unwrap_or(60);
+                cards.chunks(cols).map(|row| {
+                    row.iter()
+                        .map(|c| 60 + c.parts.iter().map(|p| estimate_chars(&p.blocks)).sum::<usize>())
+                        .max()
+                        .unwrap_or(0)
+                        .max(row_min)
+                }).sum()
+            }
             Block::Grid { rows, .. } => rows.iter().map(|r| 10 + r.len() * 8).sum(),
-            Block::Rule { .. } | Block::Spacer { .. } | Block::PageBreak => 10,
+            Block::Spacer { height_mm } => (*height_mm * 18.0).round().max(0.0) as usize,
+            Block::Rule { .. } | Block::PageBreak => 10,
         })
         .sum()
 }
@@ -2263,18 +2289,27 @@ fn page_number_runs(format: &str, rpr_xml: &str) -> String {
     out
 }
 
-fn install_header_footer(doc: &mut Document, ctx: &mut Ctx, ir: &PrintDocument) {
+fn install_header_footer(doc: &mut Document, ctx: &mut Ctx, ir: &PrintDocument, m: [f64; 4]) {
     const NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
     let right_tab = (ctx.content_w * 56.6929).round() as i64; // mm → twips
     let muted = rpr(17, t::MUTED, false);
 
+    let mut has_header = false;
     if let Some(header) = &ir.header {
         let left = header.left.as_deref().unwrap_or("");
         let right = header.right.as_deref().unwrap_or("");
         if !left.is_empty() || !right.is_empty() {
+            has_header = true;
+            let border_xml = if header.rule.unwrap_or(false) {
+                format!(
+                    "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"4\" w:color=\"{}\"/></w:pBdr>",
+                    t::RULE
+                )
+            } else {
+                String::new()
+            };
             let xml = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:hdr {NS}><w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"4\" w:color=\"{rule}\"/></w:pBdr><w:tabs><w:tab w:val=\"right\" w:pos=\"{right_tab}\"/></w:tabs><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>{l}<w:r>{muted}<w:tab/></w:r>{r}</w:p></w:hdr>",
-                rule = t::RULE,
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:hdr {NS}><w:p><w:pPr>{border_xml}<w:tabs><w:tab w:val=\"right\" w:pos=\"{right_tab}\"/></w:tabs><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>{l}<w:r>{muted}<w:tab/></w:r>{r}</w:p></w:hdr>",
                 l = text_run(left, &muted),
                 r = text_run(right, &muted),
             );
@@ -2284,11 +2319,30 @@ fn install_header_footer(doc: &mut Document, ctx: &mut Ctx, ir: &PrintDocument) 
 
     let footer = ir.footer.as_ref();
     let left = footer.and_then(|f| f.left.as_deref()).unwrap_or("");
-    let page_numbers = footer.and_then(|f| f.page_numbers).unwrap_or(true);
+    let page_numbers = footer.and_then(|f| f.page_numbers).unwrap_or(false);
     let format = footer.and_then(|f| f.page_number_format.as_deref()).unwrap_or("{page} / {pages}");
-    let rule = footer.and_then(|f| f.rule).unwrap_or(true);
+    let rule = footer.and_then(|f| f.rule).unwrap_or(false);
     let mark = ir.watermark.as_ref().and_then(|w| footer_mark(ctx, w));
-    if left.is_empty() && !page_numbers && mark.is_none() {
+    let has_footer = !left.is_empty() || page_numbers || mark.is_some();
+
+    let header_dist = if !has_header {
+        0.0
+    } else if m[0] < 2.0 {
+        m[0] * 0.5
+    } else {
+        t::HEADER_DISTANCE_MM.min((m[0] - 4.0).max(1.5)).min(m[0])
+    };
+    let footer_dist = if !has_footer {
+        0.0
+    } else if m[2] < 2.0 {
+        m[2] * 0.5
+    } else {
+        let footer_h = mark.as_ref().map(|mk| mk.height_mm).unwrap_or(3.5).max(3.5);
+        (m[2] - footer_h - 0.5).clamp(1.5, t::FOOTER_DISTANCE_MM).min(m[2])
+    };
+    doc.set_header_footer_distance(Length::mm(header_dist), Length::mm(footer_dist));
+
+    if !has_footer {
         return;
     }
     let left_xml = if left.is_empty() { String::new() } else { text_run(left, &muted) };
@@ -3041,37 +3095,143 @@ mod tests {
         assert!(page_number_x < mark_x - FOOTER_MARK_GAP_MM * 72.0 / 25.4 * 0.9, "page number sits left of the mark: {page_number_x} vs {mark_x}");
     }
 
-    fn footer_xml(ir: &PrintDocument) -> String {
+    fn part_xml(ir: &PrintDocument, prefix: &str) -> Option<String> {
         let (mut doc, report) = render(ir).expect("render");
         assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
         let bytes = doc.to_bytes().unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
         let name = (0..zip.len())
             .map(|i| zip.by_index(i).unwrap().name().to_string())
-            .find(|name| name.starts_with("word/footer"))
-            .expect("a footer part");
+            .find(|name| name.starts_with(prefix))?;
         let mut xml = String::new();
         std::io::Read::read_to_string(&mut zip.by_name(&name).unwrap(), &mut xml).unwrap();
-        xml
+        Some(xml)
+    }
+
+    fn footer_xml(ir: &PrintDocument) -> String {
+        part_xml(ir, "word/footer").expect("a footer part")
+    }
+
+    fn header_xml(ir: &PrintDocument) -> String {
+        part_xml(ir, "word/header").expect("a header part")
     }
 
     #[test]
-    fn the_footer_rule_is_on_by_default_and_can_be_turned_off() {
+    fn header_and_footer_rules_are_off_by_default_and_opt_in() {
         let mark = format!(r#"{{ "image": {{ "data": "{PIXEL_PNG_B64}", "mime": "image/png", "alt": "Brand" }} }}"#);
         let mut ir = sample_test();
         ir.watermark = Some(serde_json::from_str(&mark).unwrap());
-        assert!(footer_xml(&ir).contains("<w:pBdr>"), "default footer keeps its hairline");
+        let xml = footer_xml(&ir);
+        assert!(!xml.contains("w:pBdr"), "default footer has no hairline: {xml}");
+        assert!(xml.contains("<w:drawing>"), "the mark stays: {xml}");
 
-        let mut ir = parse(&format!(
+        // Opt-in footer rule:
+        let ir_rule = parse(&format!(
+            r#"{{ "version": 1, "locale": "cs", "kind": "worksheet", "title": "S čárou",
+                 "footer": {{ "pageNumbers": true, "rule": true }}, "watermark": {mark},
+                 "blocks": [{{ "kind": "paragraph", "content": [{{ "kind": "text", "text": "Text." }}] }}] }}"#
+        ));
+        let xml = footer_xml(&ir_rule);
+        assert!(xml.contains("<w:pBdr>") && xml.contains("<w:top "), "opt-in footer rule: {xml}");
+
+        // Explicit rule: false with watermark:
+        let mut ir_no_rule = parse(&format!(
             r#"{{ "version": 1, "locale": "cs", "kind": "worksheet", "title": "Bez čáry",
                  "footer": {{ "pageNumbers": false, "rule": false }}, "watermark": {mark},
                  "blocks": [{{ "kind": "paragraph", "content": [{{ "kind": "text", "text": "Text." }}] }}] }}"#
         ));
-        let xml = footer_xml(&ir);
+        let xml = footer_xml(&ir_no_rule);
         assert!(!xml.contains("w:pBdr"), "no border: {xml}");
         assert!(xml.contains("<w:drawing>"), "the mark stays: {xml}");
-        ir.footer = None;
-        assert!(footer_xml(&ir).contains("<w:pBdr>"));
+
+        // Watermark with footer: None still has no hairline and no page numbers:
+        ir_no_rule.footer = None;
+        let xml = footer_xml(&ir_no_rule);
+        assert!(!xml.contains("w:pBdr"), "watermark-only footer has no border: {xml}");
+        assert!(!xml.contains("PAGE"), "watermark-only footer has no page numbers by default: {xml}");
+
+        // Header rule is off by default and opt-in with rule: true:
+        let ir_hdr = parse(r#"{
+            "version": 1, "locale": "cs", "kind": "worksheet", "title": "Hlavička",
+            "header": { "left": "Matematika", "right": "7.A" },
+            "blocks": [{ "kind": "paragraph", "content": [{ "kind": "text", "text": "Text." }] }]
+        }"#);
+        let xml = header_xml(&ir_hdr);
+        assert!(!xml.contains("w:pBdr"), "default header has no hairline: {xml}");
+
+        let ir_hdr_rule = parse(r#"{
+            "version": 1, "locale": "cs", "kind": "worksheet", "title": "Hlavička s čárou",
+            "header": { "left": "Matematika", "right": "7.A", "rule": true },
+            "blocks": [{ "kind": "paragraph", "content": [{ "kind": "text", "text": "Text." }] }]
+        }"#);
+        let xml = header_xml(&ir_hdr_rule);
+        assert!(xml.contains("<w:pBdr>") && xml.contains("<w:bottom "), "opt-in header rule: {xml}");
+    }
+
+    #[test]
+    fn omitting_header_and_footer_emits_no_parts_and_zeroes_pgmar_distances() {
+        for ir_json in [
+            r#"{"version":1,"locale":"cs","kind":"test","title":"Clean","blocks":[{"kind":"paragraph","content":[{"kind":"text","text":"Obsah."}]}]}"#,
+            r#"{"version":1,"locale":"cs","kind":"test","title":"Clean","footer":{},"blocks":[{"kind":"paragraph","content":[{"kind":"text","text":"Obsah."}]}]}"#,
+        ] {
+            let ir = parse(ir_json);
+            assert!(part_xml(&ir, "word/footer").is_none(), "no footer part when omitted: {ir_json}");
+            assert!(part_xml(&ir, "word/header").is_none(), "no header part when omitted: {ir_json}");
+            let (mut doc, report) = render(&ir).expect("render");
+            assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+            let xml = document_xml(&mut doc);
+            let start = xml.find("<w:pgMar").expect("w:pgMar");
+            let pg_mar = &xml[start..start + xml[start..].find('>').unwrap() + 1];
+            assert!(pg_mar.contains(r#"w:header="0""#), "expected w:header=\"0\" in {pg_mar}");
+            assert!(pg_mar.contains(r#"w:footer="0""#), "expected w:footer=\"0\" in {pg_mar}");
+        }
+    }
+
+    #[test]
+    fn invalid_page_margins_warn_and_fall_back_to_defaults() {
+        for bad in [[-5.0, 10.0, 10.0, 10.0], [10.0, 100.0, 10.0, 100.0], [150.0, 10.0, 150.0, 10.0]] {
+            let ir = parse(&serde_json::json!({
+                "version": 1, "locale": "cs", "kind": "test", "title": "Margins",
+                "page": { "marginsMm": bad },
+                "blocks": [para("Obsah.")]
+            }).to_string());
+            let (mut doc, report) = render(&ir).expect("render");
+            assert_eq!(report.warnings.len(), 1, "expected warning for {bad:?}: {:?}", report.warnings);
+            assert!(report.warnings[0].contains("marginsMm"), "{:?}", report.warnings);
+            let xml = document_xml(&mut doc);
+            let expected_top = (t::MARGINS_MM[0] * 56.6929).round() as i64;
+            assert!(xml.contains(&format!(r#"w:top="{expected_top}""#)), "fallback top margin in {xml}");
+        }
+    }
+
+    #[test]
+    fn task_with_large_spacer_does_not_over_chain_keep_with_next() {
+        let ir = sheet(serde_json::json!([
+            { "kind": "spacer", "heightMm": 240 },
+            { "kind": "task", "number": 1,
+              "prompt": [{ "kind": "text", "text": "ZADANI" }],
+              "blocks": [
+                para("PRVNI"),
+                { "kind": "spacer", "heightMm": 26 },
+                para("DRUHA")
+              ] }
+        ]));
+        let (doc, report) = render(&ir).expect("render");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let keeps: Vec<(String, bool)> = doc.paragraphs().iter()
+            .map(|p| (p.text(), p.keep_with_next_value().unwrap_or(false)))
+            .collect();
+        let prompt = keeps.iter().position(|(t, _)| t.starts_with("1.")).expect("task prompt");
+        assert!(keeps[prompt].1, "task prompt must keep with next so it is never orphaned");
+        // Body blocks (first paragraph, 26 mm spacer, second paragraph) exceed KEEP_TASK_CHARS
+        // and must not be chained together.
+        assert!(!keeps[prompt + 1].1, "first body paragraph should not force keepNext: {:?}", &keeps[prompt..]);
+        assert!(!keeps[prompt + 2].1, "26 mm spacer should not force keepNext: {:?}", &keeps[prompt..]);
+        assert!(!keeps[prompt + 3].1, "second body paragraph should not force keepNext: {:?}", &keeps[prompt..]);
+        // Prompt and first body line stay together on page 0 while the second part breaks naturally to page 1.
+        assert_eq!(page_of(&doc, "ZADANI"), 0);
+        assert_eq!(page_of(&doc, "PRVNI"), 0);
+        assert_eq!(page_of(&doc, "DRUHA"), 1);
     }
 
     #[test]
@@ -3361,15 +3521,15 @@ mod tests {
             "items": (0..count).map(|i| serde_json::json!({ "parts": [{ "blocks": [para(&format!("{prefix}{i}"))] }] })).collect::<Vec<_>>()
         });
         let table = serde_json::json!({ "kind": "table", "headerRows": 1, "rows": [
-            [cell("Skupina"), cell("Slova")], [cell("první"), cell("")], [cell("druhá"), cell("")], [cell("třetí"), cell("KONEC")]
+            [cell("Skupina"), cell("Slova")], [cell("první"), cell("")], [cell("druhá"), cell("KONEC")]
         ] });
-        for filler in (150..230).step_by(6) {
+        for filler in (170..250).step_by(6) {
             let ir = sheet(serde_json::json!([
                 { "kind": "spacer", "heightMm": filler },
-                { "kind": "task", "number": 1, "prompt": [{ "kind": "text", "text": "ZADANI" }], "blocks": [chips("slovo", 8.0, 8), table.clone()] },
+                { "kind": "task", "number": 1, "prompt": [{ "kind": "text", "text": "ZADANI" }], "blocks": [chips("slovo", 8.0, 4), table.clone()] },
             ]));
             let (doc, _) = render(&ir).expect("render");
-            let pages = ["ZADANI", "slovo0", "slovo7", "Skupina", "KONEC"].map(|text| page_of(&doc, text));
+            let pages = ["ZADANI", "slovo0", "slovo3", "Skupina", "KONEC"].map(|text| page_of(&doc, text));
             assert!(pages.iter().all(|page| *page == pages[0]), "{filler} mm: {pages:?}");
         }
         // Tall cards fill pages themselves: they start under their prompt and break between rows.

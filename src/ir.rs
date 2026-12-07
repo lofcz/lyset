@@ -65,6 +65,9 @@ pub struct Header {
     pub left: Option<String>,
     #[serde(default)]
     pub right: Option<String>,
+    /// Hairline rule below the header line. Default false; true adds a bottom border.
+    #[serde(default)]
+    pub rule: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -76,8 +79,7 @@ pub struct Footer {
     pub page_numbers: Option<bool>,
     #[serde(default, rename = "pageNumberFormat")]
     pub page_number_format: Option<String>,
-    /// Hairline rule above the footer line. Default true; false leaves the
-    /// footer (page numbers, free-tier mark) without a border.
+    /// Hairline rule above the footer line. Default false; true adds a top border.
     #[serde(default)]
     pub rule: Option<bool>,
 }

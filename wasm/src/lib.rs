@@ -49,8 +49,8 @@ mod tests {
     #[test]
     fn samples_count_like_the_cli_pdfs() {
         let expected = [
-            ("1e7d-lesson", 5), ("1e7d-test-1-teacher", 2), ("1e84-activity-1-crossword-teacher", 2),
-            ("14a5-worksheet-2-teacher", 2), ("18e3-activity-1-cteni-s-porozumenim-teacher", 3),
+            ("1e7d-lesson", 4), ("1e7d-test-1-teacher", 2), ("1e84-activity-1-crossword-teacher", 2),
+            ("14a5-worksheet-2-teacher", 2), ("18e3-activity-1-cteni-s-porozumenim-teacher", 2),
             ("148f-test-1-teacher", 2), ("6901-worksheet-2-teacher", 2),
             ("afdc-activity-2-flashcards-teacher", 2), ("emoji-cards", 1),
         ];

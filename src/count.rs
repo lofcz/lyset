@@ -330,4 +330,127 @@ mod tests {
         assert!(layout.layout.diagnostics.iter().all(|d| !d.message.contains("picture")), "{:?}",
             layout.layout.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>());
     }
+
+    #[test]
+    fn margin_presets_affect_page_counts_with_and_without_watermark() {
+        // 8 long paragraphs with short words so line wrapping scales smoothly
+        // with width and height across narrow, normal, and wide margins.
+        let blocks: Vec<_> = (0..8)
+            .map(|i| {
+                serde_json::json!({
+                    "kind": "paragraph",
+                    "content": [{
+                        "kind": "text",
+                        "text": format!("Úloha {i}: {}", "Slovo ".repeat(555))
+                    }]
+                })
+            })
+            .collect();
+        // Realistic horizontal brand watermark: 220×40 px at widthMm=22 → 4.0 mm tall.
+        let watermark = serde_json::json!({
+            "image": { "measure": { "width": 220, "height": 40 }, "mime": "image/png", "alt": "Brand" },
+            "widthMm": 22
+        });
+
+        let build = |margins: [f64; 4], with_watermark: bool| -> serde_json::Value {
+            let mut value = serde_json::json!({
+                "version": 1,
+                "locale": "cs",
+                "kind": "worksheet",
+                "title": "Okraje",
+                "page": { "marginsMm": margins },
+                "blocks": blocks,
+            });
+            if with_watermark {
+                value["watermark"] = watermark.clone();
+            }
+            value
+        };
+
+        let mut counter = Counter::new();
+        let presets = [[7.0, 7.0, 7.0, 7.0], [12.0, 14.0, 12.0, 14.0], [18.0, 22.0, 18.0, 22.0]];
+
+        let mut plain_counts = Vec::new();
+        let mut mark_counts = Vec::new();
+        for margins in presets {
+            for (with_mark, out_vec) in [(false, &mut plain_counts), (true, &mut mark_counts)] {
+                let json = build(margins, with_mark).to_string();
+                let counted: serde_json::Value = serde_json::from_str(&counter.count_json(&json)).unwrap();
+                assert!(counted["warnings"].as_array().unwrap().is_empty(), "{counted}");
+                let wasm_pages = counted["pages"].as_u64().unwrap() as usize;
+                let ir: PrintDocument = serde_json::from_str(&json).unwrap();
+                let (doc, report) = render::render(&ir).unwrap();
+                assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+                let layout_pages = doc.layout().unwrap().layout.pages.len();
+                assert_eq!(wasm_pages, layout_pages, "margins {margins:?} watermark={with_mark}");
+                out_vec.push(wasm_pages);
+            }
+        }
+        assert!(
+            plain_counts[0] < plain_counts[1] && plain_counts[1] < plain_counts[2],
+            "expected narrow < normal < wide without watermark, got {plain_counts:?}"
+        );
+        assert!(
+            mark_counts[0] < mark_counts[1] && mark_counts[1] < mark_counts[2],
+            "expected narrow < normal < wide with watermark, got {mark_counts:?}"
+        );
+        // Narrow [7,7,7,7] with a 4 mm watermark must NOT inflate the bottom margin beyond 7 mm.
+        assert_eq!(
+            mark_counts[0], plain_counts[0],
+            "narrow margins with watermark must not inflate bottom margin: {mark_counts:?} vs {plain_counts:?}"
+        );
+
+        // Also check the exact w:bottom and w:footer in <w:pgMar> for narrow + watermark:
+        let narrow_mark_ir: PrintDocument = serde_json::from_value(build([7.0, 7.0, 7.0, 7.0], true)).unwrap();
+        let (mut doc, _) = render::render(&narrow_mark_ir).unwrap();
+        let bytes = doc.to_bytes().unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        archive.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+        let start = xml.find("<w:pgMar").expect("w:pgMar");
+        let pg_mar = &xml[start..start + xml[start..].find('>').unwrap() + 1];
+        // footer_dist = (7.0 - 4.0 - 0.5) = 2.5 mm ≈ 142 twips; bottom = 7.0 mm ≈ 397 twips.
+        let extract_twips = |attr: &str| -> u64 {
+            let needle = format!(r#"w:{attr}=""#);
+            let pos = pg_mar.find(&needle).unwrap_or_else(|| panic!("missing {attr} in {pg_mar}")) + needle.len();
+            let end = pg_mar[pos..].find('"').unwrap();
+            pg_mar[pos..pos + end].parse().unwrap()
+        };
+        let bottom_mm = extract_twips("bottom") as f64 / 56.6929;
+        let footer_mm = extract_twips("footer") as f64 / 56.6929;
+        assert!((bottom_mm - 7.0).abs() < 0.2, "bottom margin {bottom_mm:.2} mm in {pg_mar}");
+        assert!(
+            footer_mm + 4.0 <= 7.0 + 0.1,
+            "footer_dist ({footer_mm:.2} mm) + mark height (4.0 mm) must stay within 7.0 mm margin: {pg_mar}"
+        );
+
+        // Tight bottom-edge check: 274 mm spacer + 1 line (~6.6 mm) = ~280.6 mm.
+        // Fits on 1 page with narrow [7,7,7,7] margins (283 mm usable height) BOTH
+        // without watermark and with a 4 mm watermark (would spill to 2 pages if
+        // footer distance inflated the bottom margin), and spills to 2 pages on normal [12,14,12,14].
+        let edge_doc = |margins: [f64; 4], with_mark: bool| {
+            let mut value = serde_json::json!({
+                "version": 1,
+                "locale": "cs",
+                "kind": "worksheet",
+                "title": "Okraj",
+                "page": { "marginsMm": margins },
+                "blocks": [
+                    { "kind": "spacer", "heightMm": 274.0 },
+                    { "kind": "paragraph", "content": [{ "kind": "text", "text": "SPODEK" }] }
+                ],
+            });
+            if with_mark {
+                value["watermark"] = watermark.clone();
+            }
+            value.to_string()
+        };
+        let count_one = |c: &mut Counter, json: &str| -> usize {
+            let out: serde_json::Value = serde_json::from_str(&c.count_json(json)).unwrap();
+            out["pages"].as_u64().unwrap() as usize
+        };
+        assert_eq!(count_one(&mut counter, &edge_doc([7.0, 7.0, 7.0, 7.0], false)), 1);
+        assert_eq!(count_one(&mut counter, &edge_doc([7.0, 7.0, 7.0, 7.0], true)), 1);
+        assert_eq!(count_one(&mut counter, &edge_doc([12.0, 14.0, 12.0, 14.0], false)), 2);
+    }
 }

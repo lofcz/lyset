@@ -44,7 +44,7 @@ pub const DEFAULT_ACCENT: &str = "007A85";
 pub const PAGE_W_MM: f64 = 210.0;
 pub const PAGE_H_MM: f64 = 297.0;
 /// top, right, bottom, left
-pub const MARGINS_MM: [f64; 4] = [16.0, 18.0, 17.0, 18.0];
+pub const MARGINS_MM: [f64; 4] = [12.0, 14.0, 12.0, 14.0];
 pub const HEADER_DISTANCE_MM: f64 = 8.0;
 pub const FOOTER_DISTANCE_MM: f64 = 8.5;
 
@@ -84,6 +84,7 @@ pub const UNDERSCORE_EM: f64 = 0.4985;
 /// Cards up to this height stay on one page with the rest of a short task.
 pub const KEEP_CARDS_MM: f64 = 100.0;
 
-/// Tasks whose body is at most this many estimated characters (roughly a
-/// third of a page) are kept on a single page as a keep-with-next chain.
-pub const KEEP_TASK_CHARS: usize = 1100;
+/// Tasks whose body is at most this many estimated characters (short 1–3 line
+/// tasks) are kept on a single page as a keep-with-next chain; taller tasks
+/// break naturally instead of leaving large blanks at page bottoms.
+pub const KEEP_TASK_CHARS: usize = 420;
