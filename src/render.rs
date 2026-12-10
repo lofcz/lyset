@@ -2257,7 +2257,13 @@ fn render_options<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, columns: 
         let (r, c) = (i / cols, i % cols);
         let Some(mut cell) = table.cell(r, c) else { continue };
         cell.set_width(Length::mm(col_w));
-        let inner = Frame::new(col_w);
+        // Wrapped text keeps clear of the next column's letter or tick target.
+        let gap = if c + 1 < cols { t::OPTION_COLUMN_GAP_MM } else { 0.0 };
+        if gap > 0.0 {
+            cell.set_margins_checked(Length::mm(0.0), Length::mm(gap), Length::mm(0.0), Length::mm(0.0))
+                .expect("option column gap is a small nonnegative length");
+        }
+        let inner = Frame::new(col_w - gap);
         write_option(&mut cell, ctx, &inner, gutter, item, reveal, marker);
         cell.remove_first_empty_paragraph();
     }
@@ -3861,6 +3867,21 @@ mod tests {
             a_size > one_size * 1.6,
             "H1 equation ({a_size}pt) should be much larger than body equation ({one_size}pt)"
         );
+    }
+
+    #[test]
+    fn option_columns_keep_wrapped_text_clear_of_the_next_column() {
+        let ir = parse(r#"{"version":1,"locale":"cs","kind":"worksheet","title":"Gap","blocks":[
+          {"kind":"options","columns":2,"items":[
+            {"label":"A","content":[{"kind":"text","text":"Soustava má právě jedno řešení, protože přímky jsou různoběžné."}]},
+            {"label":"B","content":[{"kind":"text","text":"Grafem řešení jsou dvě rovnoběžné přímky."}]}]}]}"#);
+        let (mut doc, _) = render(&ir).unwrap();
+        let bytes = doc.to_bytes().unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+        // 3 mm = 170 twips on the right of the first column only.
+        assert_eq!(xml.matches(r#"<w:right w:w="170" w:type="dxa"/>"#).count(), 1, "{xml}");
     }
 
     #[test]

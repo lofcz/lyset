@@ -54,6 +54,8 @@ pub const LIST_INDENT_MM: f64 = 6.0;
 pub const TASK_GUTTER_MM: f64 = 8.5;
 /// Hanging gutter for option letters.
 pub const OPTION_GUTTER_MM: f64 = 7.0;
+/// Space between option columns: wrapped text stops this far before the next column's label.
+pub const OPTION_COLUMN_GAP_MM: f64 = 3.0;
 /// Hanging gutter for options marked with a tick target.
 pub const CHECK_GUTTER_MM: f64 = 6.0;
 /// Tick targets (empty circles and boxes) print this much larger than their text.
