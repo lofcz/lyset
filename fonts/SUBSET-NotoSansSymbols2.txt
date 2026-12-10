@@ -2,14 +2,30 @@ Noto Sans Symbols 2 fallback subset
 
 Source: NotoSansSymbols2-Regular.ttf, installed by Arch Linux noto-fonts.
 Source SHA-256: c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d
-Subset SHA-256: bbfe8dc0c1bca0cb34bd0ddbb10d8a8e78834f12dfcc7844f5e9093a3bd1c0f2
+Subset SHA-256: 1720d5073cd05d549bfbdc56f7a22503e627da055a5f15fecbec0df1d9b148ac
 License: SIL Open Font License 1.1, see OFL-NotoSansSymbols2.txt.
 
 Coverage: space, miscellaneous technical symbols, miscellaneous symbols,
 dingbats and miscellaneous symbols and arrows. In particular U+2713 CHECK MARK,
 used by KaTeX's checkmark command, is absent from the bundled math and emoji
 fonts. Keep these glyphs as native Office Math with a portable fallback face.
+U+25CB WHITE CIRCLE and U+25C9 FISHEYE are added for tick targets (`check`
+inlines and marked options), drawn in this face beside U+2610 / U+2611 so the
+empty circle and the ballot box share one design. Running text keeps the
+Geometric Shapes block in the body font.
+
+Vertical metrics: the family's line box (ascent 1.069 em, descent 0.63 em) is
+sized for glyphs the subset drops; with it, every line holding one of these
+symbols grew about a third taller than a body line. After subsetting, hhea,
+typo and win ascent and descent are set to the ink bounds of the glyphs kept
+(1.001 em above, 0.276 em below the baseline, line gap 0), so no glyph is
+clipped and symbol lines keep close to the body rhythm.
 
 Recipe (fontTools 4.67.0):
 
-pyftsubset NotoSansSymbols2-Regular.ttf --output-file=NotoSansSymbols2-subset.ttf --unicodes=U+0020,U+2300-23FF,U+2600-27BF,U+2B00-2BFF --glyph-names --symbol-cmap --legacy-cmap --notdef-glyph --notdef-outline --recommended-glyphs --name-IDs=* --name-legacy --name-languages=* --layout-features=* --no-hinting
+pyftsubset NotoSansSymbols2-Regular.ttf --output-file=NotoSansSymbols2-subset.ttf --unicodes=U+0020,U+25C9,U+25CB,U+2300-23FF,U+2600-27BF,U+2B00-2BFF --glyph-names --symbol-cmap --legacy-cmap --notdef-glyph --notdef-outline --recommended-glyphs --name-IDs=* --name-legacy --name-languages=* --layout-features=* --no-hinting
+
+then, with fontTools: ascent = ceil(max glyph yMax), descent = ceil(-min glyph
+yMin) over all kept glyphs; hhea.ascent/descent/lineGap = ascent/-descent/0,
+OS/2 sTypoAscender/sTypoDescender/sTypoLineGap = ascent/-descent/0,
+usWinAscent/usWinDescent = ascent/descent.

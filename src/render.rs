@@ -19,8 +19,9 @@ use rdocx::{
 };
 
 use crate::ir::{
-    Align, Block, CardItem, Field, GridAlign, GridCell, Image, Inline, ListItem, OptionItem,
-    Orientation, PanelVariant, ParagraphStyle, PrintDocument, TableCell, TableStyle, Tone, VAlign,
+    Align, Block, CardItem, CheckShape, Field, GridAlign, GridCell, Image, Inline, ListItem,
+    OptionItem, OptionMarker, Orientation, PanelVariant, ParagraphStyle, PrintDocument, TableCell,
+    TableStyle, Tone, VAlign,
 };
 use crate::theme::{self as t, panel_colors};
 
@@ -73,8 +74,8 @@ pub fn render(ir: &PrintDocument) -> Result<(Document, RenderReport), String> {
     if ir_needs_emoji_font(ir) {
         embed_emoji_font(&mut doc)?;
     }
-    if ir_needs_font(ir, uses_symbol_font) {
-        embed_fallback_font(&mut doc, "Noto Sans Symbols 2", SYMBOL_FONT,
+    if ir_has_checks(&ir.blocks) || ir_needs_font(ir, uses_symbol_font) {
+        embed_fallback_font(&mut doc, SYMBOL_FAMILY, SYMBOL_FONT,
             "{E56D79CF-7D91-47E4-9802-B4E5C65EBE69}", "Noto Sans Symbols 2")?;
     }
     let mut ctx = Ctx::new(ir)?;
@@ -540,6 +541,8 @@ impl RunStyle {
 const EMOJI_FONT: &[u8] = include_bytes!("../fonts/NotoEmoji-Regular.ttf");
 #[cfg(not(feature = "lean-fonts"))]
 const SYMBOL_FONT: &[u8] = include_bytes!("../fonts/NotoSansSymbols2-subset.ttf");
+/// Family of the bundled symbol subset (checkmarks, tick targets).
+const SYMBOL_FAMILY: &str = "Noto Sans Symbols 2";
 // The page counter's layout-only copies (same metrics and character maps).
 #[cfg(feature = "lean-fonts")]
 const EMOJI_FONT: &[u8] = include_bytes!("../wasm/fonts/NotoEmoji-Regular.ttf");
@@ -552,7 +555,9 @@ fn symbol_face() -> &'static ttf_parser::Face<'static> {
 }
 
 fn uses_symbol_font(ch: char) -> bool {
-    ch > '\u{7f}' && !uses_emoji_font(ch) && symbol_face().glyph_index(ch).is_some()
+    // Geometric shapes in running text stay in the body font; the subset has
+    // two of them only for tick targets (`write_check`).
+    ch > '\u{7f}' && !('\u{25A0}'..='\u{25FF}').contains(&ch) && !uses_emoji_font(ch) && symbol_face().glyph_index(ch).is_some()
 }
 
 /// Keep joined emoji, flags and variation selectors in one font/shaping run.
@@ -716,6 +721,7 @@ fn write_inlines_inner(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline],
                     }
                 }
             }
+            Inline::Check { shape, checked } => write_check(p, shape.unwrap_or_default(), checked.unwrap_or(false), base),
             Inline::Link { href, text } => {
                 let rel = ctx.links.get(href).cloned();
                 let label = if text.is_empty() { href } else { text };
@@ -737,6 +743,50 @@ fn write_inlines_inner(ctx: &mut Ctx, p: &mut Paragraph<'_>, inlines: &[Inline],
             }
         }
     }
+}
+
+/// Ballot box and circle from the bundled Noto Sans Symbols 2 subset: one
+/// design and stroke for both, a box about the height of a capital.
+fn check_glyph(shape: CheckShape, checked: bool) -> &'static str {
+    match (shape, checked) {
+        (CheckShape::Circle, false) => "\u{25CB}",
+        (CheckShape::Circle, true) => "\u{25C9}",
+        (CheckShape::Square, false) => "\u{2610}",
+        (CheckShape::Square, true) => "\u{2611}",
+    }
+}
+
+/// A tick target a pen can find, a little larger than the text beside it.
+fn write_check(p: &mut Paragraph<'_>, shape: CheckShape, checked: bool, base: &RunStyle) {
+    let mut run = p.add_run(check_glyph(shape, checked));
+    run.set_font(SYMBOL_FAMILY);
+    run.set_size((base.size * t::CHECK_SCALE * 2.0).round() / 2.0);
+    run.set_color(if checked { t::ANSWER } else { t::CHECK_INK });
+}
+
+/// Whether the IR draws a tick target, which needs the symbol face embedded.
+fn ir_has_checks(blocks: &[Block]) -> bool {
+    fn inlines(items: &[Inline]) -> bool {
+        items.iter().any(|inline| match inline {
+            Inline::Check { .. } => true,
+            Inline::Html { fallback, .. } => inlines(fallback),
+            _ => false,
+        })
+    }
+    blocks.iter().any(|block| match block {
+        Block::Options { marker, items, .. } => {
+            matches!(marker, Some(OptionMarker::Circle | OptionMarker::Square)) || items.iter().any(|item| inlines(&item.content))
+        }
+        Block::Paragraph { content, trailing, .. } => inlines(content) || trailing.as_deref().is_some_and(inlines),
+        Block::Heading { content, .. } => inlines(content),
+        Block::Task { prompt, blocks, .. } => inlines(prompt) || ir_has_checks(blocks),
+        Block::List { items, .. } => items.iter().any(|item| inlines(&item.content) || item.children.as_deref().is_some_and(ir_has_checks)),
+        Block::Table { rows, .. } => rows.iter().flatten().any(|cell| ir_has_checks(&cell.blocks)),
+        Block::Panel { blocks, .. } | Block::Html { fallback: blocks, .. } => ir_has_checks(blocks),
+        Block::Facts { rows } => rows.iter().any(|row| ir_has_checks(&row.blocks)),
+        Block::Cards { items, .. } => items.iter().any(|card| card.parts.iter().any(|part| ir_has_checks(&part.blocks))),
+        _ => false,
+    })
 }
 
 /// Keep supported equations editable. Preserve unsupported expressions as text
@@ -1019,7 +1069,7 @@ fn render_block<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, block: &Blo
         }
         Block::Fields { items } => render_fields(sink, frame, items),
         Block::Task { number, points, prompt, blocks } => render_task(sink, ctx, frame, *number, points.as_deref(), prompt, blocks),
-        Block::Options { columns, items, reveal } => render_options(sink, ctx, frame, *columns, items, reveal.unwrap_or(false)),
+        Block::Options { columns, items, reveal, marker } => render_options(sink, ctx, frame, *columns, items, reveal.unwrap_or(false), marker.unwrap_or_default()),
         Block::Cards { columns, height_mm, cut, items } => render_cards(sink, ctx, frame, *columns, *height_mm, cut.unwrap_or(false), items),
         Block::Grid { rows, row_labels, cell_mm, align } => render_grid(sink, ctx, frame, rows, row_labels.as_deref(), *cell_mm, *align),
     }
@@ -1039,6 +1089,7 @@ fn render_code<S: Sink>(sink: &mut S, frame: &Frame, content: &[Inline], keep: b
                 if reveal.unwrap_or(false) { answer.clone().unwrap_or_default() }
                 else { "_".repeat((*width).min(120) as usize) }
             }
+            Inline::Check { shape, checked } => check_glyph(shape.unwrap_or_default(), checked.unwrap_or(false)).to_string(),
         };
         (text.replace("\r\n", "\n").replace('\r', "\n"), inline)
     }).collect();
@@ -1474,6 +1525,7 @@ fn inline_plain_text(inlines: &[Inline]) -> String {
         Inline::Math { tex, .. } => tex.clone(),
         Inline::Break => "\n".to_string(),
         Inline::Blank { width, answer, reveal } => if reveal.unwrap_or(false) { answer.clone().unwrap_or_default() } else { "_".repeat((*width).min(120) as usize) },
+        Inline::Check { shape, checked } => check_glyph(shape.unwrap_or_default(), checked.unwrap_or(false)).to_string(),
     }).collect::<Vec<_>>().join("")
 }
 
@@ -1488,6 +1540,7 @@ fn cell_plain_text(blocks: &[Block]) -> String {
                         Inline::Text { text, .. } | Inline::Link { text, .. } => out.push_str(text),
                         Inline::Math { tex, .. } => out.push_str(tex),
                         Inline::Blank { .. } => out.push_str("________"),
+                        Inline::Check { shape, checked } => out.push_str(check_glyph(shape.unwrap_or_default(), checked.unwrap_or(false))),
                         Inline::Break => out.push(' '),
                     }
                 }
@@ -1827,6 +1880,7 @@ fn estimate_chars(blocks: &[Block]) -> usize {
                 Inline::Math { tex, .. } => tex.chars().count(),
                 Inline::Link { text, .. } => text.chars().count(),
                 Inline::Blank { .. } => 12,
+                Inline::Check { .. } => 2,
                 Inline::Break => 40,
             })
             .sum()
@@ -2174,55 +2228,62 @@ fn render_task<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, number: Opti
     ctx.keep = Keep::Off;
 }
 
-fn render_options<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, columns: Option<u8>, items: &[OptionItem], reveal: bool) {
-    let gutter = t::OPTION_GUTTER_MM;
-    let cols = columns.unwrap_or(1).clamp(1, 2) as usize;
+fn render_options<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, columns: Option<u8>, items: &[OptionItem], reveal: bool, marker: OptionMarker) {
+    let gutter = if marker == OptionMarker::Letter { t::OPTION_GUTTER_MM } else { t::CHECK_GUTTER_MM };
+    let cols = columns.unwrap_or(1).clamp(1, 4) as usize;
     let has_images = items.iter().any(|i| i.image.is_some());
     if cols == 1 || has_images {
         for item in items {
-            write_option(sink, ctx, frame, gutter, item, reveal);
+            write_option(sink, ctx, frame, gutter, item, reveal, marker);
         }
         gap(sink, 2.0);
         return;
     }
     let total = frame.inner_width();
-    let col_w = total / 2.0;
-    let rows = items.len().div_ceil(2);
-    let mut table = sink.table(rows, 2);
+    let col_w = total / cols as f64;
+    let rows = items.len().div_ceil(cols);
+    let mut table = sink.table(rows, cols);
     table.set_width(Length::mm(total));
     table.set_layout_fixed();
     if frame.indent > 0.0 {
         table.set_indent(Length::mm(frame.indent));
     }
-    table.set_column_width(0, Length::mm(col_w));
-    table.set_column_width(1, Length::mm(col_w));
+    for c in 0..cols {
+        table.set_column_width(c, Length::mm(col_w));
+    }
     table.set_borders(BorderStyle::None, 0, "auto");
     table.set_cell_margins(Length::mm(0.0), Length::mm(0.0), Length::mm(0.0), Length::mm(0.0));
     for (i, item) in items.iter().enumerate() {
-        let (r, c) = (i / 2, i % 2);
+        let (r, c) = (i / cols, i % cols);
         let Some(mut cell) = table.cell(r, c) else { continue };
         cell.set_width(Length::mm(col_w));
         let inner = Frame::new(col_w);
-        write_option(&mut cell, ctx, &inner, gutter, item, reveal);
+        write_option(&mut cell, ctx, &inner, gutter, item, reveal, marker);
         cell.remove_first_empty_paragraph();
     }
-    keep_table_rows(&mut table, rows, 2, ctx.keep);
+    keep_table_rows(&mut table, rows, cols, ctx.keep);
     gap(sink, 3.0);
 }
 
-fn write_option<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, gutter: f64, item: &OptionItem, reveal: bool) {
+fn write_option<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, gutter: f64, item: &OptionItem, reveal: bool, marker: OptionMarker) {
     let correct = reveal && item.correct.unwrap_or(false);
     let mut p = sink.para();
     spacing(&mut p, 0.0, 2.0);
     p.set_indent_left(Length::mm(frame.indent + gutter));
     p.set_hanging_indent(Length::mm(gutter));
     p.set_add_tab_stop(TabAlignment::Left, Length::mm(frame.indent + gutter));
-    let label_style = if correct {
-        RunStyle::body().bold().color(t::ANSWER)
-    } else {
-        RunStyle::body().bold().color(&ctx.accent)
-    };
-    styled_run(&mut p, &format!("{})", item.label), &label_style);
+    match marker {
+        OptionMarker::Letter => {
+            let label_style = if correct {
+                RunStyle::body().bold().color(t::ANSWER)
+            } else {
+                RunStyle::body().bold().color(&ctx.accent)
+            };
+            styled_run(&mut p, &format!("{})", item.label), &label_style);
+        }
+        OptionMarker::Circle => write_check(&mut p, CheckShape::Circle, correct, &RunStyle::body()),
+        OptionMarker::Square => write_check(&mut p, CheckShape::Square, correct, &RunStyle::body()),
+    }
     tab(&mut p, &RunStyle::body());
     let text_style = if correct { RunStyle::body().bold().color(t::ANSWER) } else { RunStyle::body() };
     write_inlines(ctx, &mut p, &item.content, &text_style, frame.indented(gutter).inner_width());
@@ -3801,4 +3862,50 @@ mod tests {
             "H1 equation ({a_size}pt) should be much larger than body equation ({one_size}pt)"
         );
     }
+
+    #[test]
+    fn tick_targets_replace_option_letters_and_print_in_word_and_pdf() {
+        let ir = parse(r#"{"version":1,"locale":"cs","kind":"worksheet","title":"Checks","blocks":[
+          {"kind":"options","marker":"circle","columns":3,"reveal":true,"items":[
+            {"label":"A","content":[{"kind":"text","text":"Ano"}]},
+            {"label":"B","content":[{"kind":"text","text":"Ne"}]},
+            {"label":"C","content":[{"kind":"text","text":"Nevím"}],"correct":true},
+            {"label":"D","content":[{"kind":"text","text":"Nechci odpovídat"}]}]},
+          {"kind":"options","marker":"square","items":[
+            {"label":"A","content":[{"kind":"text","text":"Matematika"}]}]},
+          {"kind":"paragraph","content":[{"kind":"check","shape":"circle"},{"kind":"text","text":" 1  "},{"kind":"check","checked":true}]}]}"#);
+        let (mut doc, report) = render(&ir).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let bytes = doc.to_bytes().unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+        // Markers replace the letters; four options in three columns take two rows.
+        assert!(!xml.contains("A)") && !xml.contains("C)"), "letters printed");
+        assert_eq!(xml.matches("\u{25CB}").count(), 4, "three empty circles in the grid and one inline");
+        assert_eq!(xml.matches("\u{25C9}").count(), 1, "the revealed answer is marked");
+        assert_eq!(xml.matches("\u{2610}").count(), 1);
+        assert_eq!(xml.matches("\u{2611}").count(), 1, "checked inline box");
+        // Drawn in the embedded symbol face, also when no text needs it.
+        assert!(xml.contains(r#"w:ascii="Noto Sans Symbols 2""#));
+        assert!(zip.file_names().any(|name| name.starts_with("word/fonts/")), "symbol face embedded");
+        let reopened = Document::from_bytes(&bytes).unwrap();
+        let tables = reopened.tables();
+        assert_eq!(tables[0].row_count(), 2);
+        assert_eq!(tables[0].row(0).unwrap().cell_count(), 3);
+        // The PDF lays the marks out larger than the option text.
+        let layout = reopened.layout().unwrap();
+        let mut sizes: Vec<(String, f64)> = Vec::new();
+        oxml_layout::walk(&layout.layout.pages[0].elements, &mut |el, _| {
+            if let oxml_layout::PositionedElement::Text(run) = el {
+                sizes.push((run.text.clone(), run.font_size));
+            }
+        });
+        let size_of = |needle: &str| sizes.iter().find(|(text, _)| text.contains(needle)).map(|(_, size)| *size);
+        let mark = size_of("\u{25CB}").expect("circle laid out");
+        let text = size_of("Ano").expect("option text laid out");
+        assert!(mark > text, "mark {mark}pt vs text {text}pt");
+        assert!(reopened.to_pdf().unwrap().starts_with(b"%PDF"));
+    }
+
 }

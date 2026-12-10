@@ -179,6 +179,33 @@ pub enum Inline {
         href: String,
         text: String,
     },
+    /// Tick target the reader marks by hand on paper: an empty circle (one
+    /// answer) or square (any number of answers). `checked` fills it, for
+    /// answer keys and examples.
+    Check {
+        #[serde(default)]
+        shape: Option<CheckShape>,
+        #[serde(default)]
+        checked: Option<bool>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckShape {
+    Circle,
+    #[default]
+    Square,
+}
+
+/// What stands in an option's gutter: its letter ("A)") or a tick target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OptionMarker {
+    #[default]
+    Letter,
+    Circle,
+    Square,
 }
 
 /// Browser context marks; native fallback runs already carry these styles.
@@ -485,11 +512,14 @@ pub enum Block {
         blocks: Vec<Block>,
     },
     Options {
+        /// 1–4; more than one lays the options out in a borderless grid.
         #[serde(default)]
         columns: Option<u8>,
         items: Vec<OptionItem>,
         #[serde(default)]
         reveal: Option<bool>,
+        #[serde(default)]
+        marker: Option<OptionMarker>,
     },
     Cards {
         columns: u8,

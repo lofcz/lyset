@@ -54,6 +54,12 @@ pub const LIST_INDENT_MM: f64 = 6.0;
 pub const TASK_GUTTER_MM: f64 = 8.5;
 /// Hanging gutter for option letters.
 pub const OPTION_GUTTER_MM: f64 = 7.0;
+/// Hanging gutter for options marked with a tick target.
+pub const CHECK_GUTTER_MM: f64 = 6.0;
+/// Tick targets (empty circles and boxes) print this much larger than their text.
+pub const CHECK_SCALE: f64 = 1.1;
+/// Outline of an empty tick target: darker than muted text, lighter than ink.
+pub const CHECK_INK: &str = "4B5563";
 pub struct PanelColors {
     /// Accent for the panel label; not a decorative side rail.
     pub bar: &'static str,
