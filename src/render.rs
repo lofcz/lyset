@@ -1999,12 +1999,17 @@ fn fit_image(img: &EmbeddedImage, frame_w: f64, max_width: f64, max_height_mm: f
     (w, h)
 }
 
-fn render_image<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, image: &Image, align: Option<Align>, max_h_override: Option<f64>) {
+fn render_image<S: Sink>(sink: &mut S, ctx: &mut Ctx, frame: &Frame, image: &Image, align: Option<Align>, container_height: Option<f64>) {
     let key = image_key(image);
     let Some(img) = ctx.images.get(&key) else {
         return;
     };
-    let (w, h) = fit_image(img, frame.inner_width(), image.max_width.unwrap_or(1.0), max_h_override.unwrap_or(image.max_height_mm.unwrap_or(72.0)));
+    let max_height = match (image.max_height_mm, container_height) {
+        (Some(requested), Some(limit)) => requested.min(limit),
+        (Some(height), None) | (None, Some(height)) => height,
+        (None, None) => 72.0,
+    };
+    let (w, h) = fit_image(img, frame.inner_width(), image.max_width.unwrap_or(1.0), max_height);
     let has_caption = image.caption.as_deref().map(|c| !c.trim().is_empty()).unwrap_or(false);
     {
         let mut p = sink.picture(img, Length::mm(w), Length::mm(h));
@@ -3299,6 +3304,33 @@ mod tests {
         assert_eq!(page_of(&doc, "ZADANI"), 0);
         assert_eq!(page_of(&doc, "PRVNI"), 0);
         assert_eq!(page_of(&doc, "DRUHA"), 1);
+    }
+
+    #[test]
+    fn gallery_and_option_images_respect_both_height_limits() {
+        let image = |height| serde_json::json!({
+            "mime": "image/png", "measure": {"width": 1000, "height": 2000},
+            "maxHeightMm": height
+        });
+        let ir = parse(&serde_json::json!({
+            "version": 1, "locale": "sk", "kind": "test", "title": "Images",
+            "blocks": [
+                {"kind": "gallery", "images": [image(10)]},
+                {"kind": "gallery", "images": [image(10), image(120)]},
+                {"kind": "options", "items": [
+                    {"label": "A", "content": [], "image": image(10)},
+                    {"label": "B", "content": [], "image": image(120)}
+                ]}
+            ]
+        }).to_string());
+        let (mut doc, report) = render(&ir).unwrap();
+        assert!(report.warnings.is_empty());
+        let xml = document_xml(&mut doc);
+        let heights: Vec<_> = xml.split("<wp:extent ").skip(1).map(|extent| {
+            let cy = extent.split_once("cy=\"").unwrap().1.split('"').next().unwrap();
+            cy.parse::<u64>().unwrap() / 36_000
+        }).collect();
+        assert_eq!(heights, [10, 10, 70, 10, 45]);
     }
 
     #[test]
