@@ -44,9 +44,18 @@ DROP_TABLES = ["DSIG", "fpgm", "prep", "cvt ", "gasp", "hdmx", "LTSH", "VDMX"]
 
 def bundled_inventory(rs_path):
     source = open(rs_path, encoding="utf-8").read()
-    body = source[source.index("pub fn bundled_font_data"):]
-    body = body[: body.index("\n}\n")]
-    return re.findall(r'"([^"]+)",\s*include_bytes!\("\.\./fonts/([^"]+)"\)', body)
+    # The native registry embeds deflated copies. Layout needs the original
+    # TTFs in precisely the same fallback order.
+    table = re.search(r"static BUNDLED_ASSETS: \[BundledAsset; (\d+)\] = \[\n(.*?)\n\];", source, re.S)
+    if not table:
+        raise ValueError("Missing native bundled font inventory")
+    faces = re.findall(
+        r'family: "([^"]+)",\s*encoded: include_bytes!\("\.\./fonts/([^"]+\.ttf)\.zlib"\)',
+        table[2],
+    )
+    if len(faces) != int(table[1]):
+        raise ValueError("Incomplete native bundled font inventory")
+    return faces
 
 
 def no_program():
@@ -115,14 +124,14 @@ def rust_ranges(name, chars, doc):
 def main():
     fonts_dir, rs_path = sys.argv[1], sys.argv[2]
     inventory = bundled_inventory(rs_path)
-    os.makedirs(OUT_FONTS, exist_ok=True)
-    for stale in os.listdir(OUT_FONTS):
-        if stale.endswith(".ttf"):
-            os.remove(os.path.join(OUT_FONTS, stale))
     kept = [(family, f) for family, f in inventory if f not in DOMINATED]
     order = [f for _, f in inventory]
     for late, early in DOMINATED.items():
         assert order.index(early) < order.index(late), (early, late)
+    os.makedirs(OUT_FONTS, exist_ok=True)
+    for stale in os.listdir(OUT_FONTS):
+        if stale.endswith(".ttf"):
+            os.remove(os.path.join(OUT_FONTS, stale))
     for _, f in kept:
         layout_only(os.path.join(fonts_dir, f), os.path.join(OUT_FONTS, f))
     lyset_fonts = ["NotoEmoji-Regular.ttf", "NotoSansSymbols2-subset.ttf"]

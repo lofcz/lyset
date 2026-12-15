@@ -15,13 +15,13 @@ crate-type = ["cdylib", "rlib"]
 serde_json = "1"
 
 [dependencies]
-lyset = { path = "..", features = ["lean-fonts"] }
+lyset = { path = "..", default-features = false, features = ["lean-fonts"] }
 wasm-bindgen = "0.2"
 # The CLI's rdocx revision with two opt-in oxml-layout features (runtime font
 # inventory, UAX 14-only breaks) that leave the bundled font files and the ICU
 # word models out. Off by default, so the CLI's layout is unchanged. Keep the
 # revision equal to the CLI's: another one would build a second rdocx here.
-oxml-layout = { git = "https://github.com/lofcz/rdocx", rev = "9406a3ac515bd0167416453194b8cadb27277bc2", default-features = false, features = ["runtime-bundled-fonts", "uax14-only-line-breaks"] }
+oxml-layout = { git = "https://github.com/lofcz/rdocx", rev = "2c8627abbbe4b1e5967af94a012439086c0726d0", default-features = false, features = ["runtime-bundled-fonts", "uax14-only-line-breaks"] }
 
 [profile.release]
 # "z" measured 17% less code than "s" (7.27 vs 8.73 MB before compression)
